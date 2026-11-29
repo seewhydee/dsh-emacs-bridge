@@ -121,6 +121,28 @@ workspace review (`workspaceChanges`) remains a
 possible separate review UI because its recorders are live-only and cannot be
 replayed cold; it is not part of the item inspector.
 
+## Why not ACP
+
+This project does not use ACP because the ACP unit in DSH is a
+separate bridge-owned agent, whereas the aim of this bridge is to
+drive the same agent the web UI is showing, in the same process.
+
+One alternative is for Emacs to spawn `dsh --profile acp` (as
+`agent-shell` already does). This is viable but gives something
+different: a separate harness with its own settings, unable to resume
+a session living in the web host (the JSONL store takes a cross
+process write lease, and ACP rejects ids active in its own process).
+
+Another alternative would be an ACP transport inside `dsh web`. This
+would need significant and ongoing effort: the ACP would have to
+attach to live sessions and serve two controllers, and the server
+would need titles, plans, commands, elicitation, and queue/steer, etc.
+A private `_meta` or custom-method dialect would restore it only by
+forfeiting the interoperability that motivates ACP. The update
+disciplines also differ: ACP pushes committed text (full reasoning
+included) to its one client, while DSH-View pulls bounded snapshots
+and keeps reasoning off SSE.
+
 ## New Feature Candidates
 
 Ordered by recommended sequence, but out-of-sequence implementation is

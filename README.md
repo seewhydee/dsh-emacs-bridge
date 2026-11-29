@@ -3,9 +3,10 @@
 This is a two-way bridge between
 [GNU Emacs](https://www.gnu.org/software/emacs/) and the
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-(DSH).  It lets you control DSH from Emacs, including submitting
-prompts, reading replies, and controlling sessions.  The Emacs-side
-user interface is designed to closely follow Emacs conventions.
+(DSH).  It lets you drive DSH from Emacs, including sending prompts,
+reading replies, and modifying sessions.  Any changes made via Emacs
+are mirrored in the DSH web UI, and vice versa.  The Emacs-side
+interface is designed to closely follow Emacs conventions.
 
 ![Screenshot of the dsh-emacs-bridge interface in Emacs](dsh-bridge-screenshot.png)
 
@@ -14,11 +15,11 @@ user interface is designed to closely follow Emacs conventions.
 The bridge consists of two components: (i) a DSH plugin named
 `dsh-emacs-bridge`, and (ii) an Emacs package named `dsh-bridge`.
 
-The bridge communicates with Emacs using a custom loopback-only
-HTTP+SSE interface, not the Agent Client Protocol (ACP).  In DSH, ACP
-is supported via a separate automation-only profile that leaves out
-some features the Emacs side wants (access to session titles, queries,
-etc.).
+The bridge uses a custom loopback-only HTTP+SSE interface, not the
+Agent Client Protocol (ACP), to communicate with Emacs.  DSH's ACP
+server is a separate automation process that owns its own agents
+(i.e., it does not attach to a live web UI session), and deliberately
+omits presentation data such as session titles and transcript history.
 
 ### Requirements
 
