@@ -4260,7 +4260,8 @@ there."
 
 (ert-deftest dsh-bridge-activity-changed-refetch-gate ()
   "`activity-changed' schedules a refetch only while a view renders activity."
-  (let ((calls nil))
+  (let ((calls nil)
+        (dsh-bridge--turns-changed-timers nil))
     (with-temp-buffer
       (dsh-bridge-view-mode)
       (setq-local dsh-bridge--view-content-session "s1")
@@ -8312,6 +8313,7 @@ it announced.  A view that already holds content needs no replay."
     (setq-local dsh-bridge--prompt-session "s1")
     (let* ((sent-at 5000)
            (dsh-bridge--turns-cache nil)
+           (dsh-bridge--turns-changed-timers nil)
            (dsh-bridge--session-status nil)
            (replayed nil))
       (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
@@ -8334,6 +8336,7 @@ it announced.  A view that already holds content needs no replay."
            (finished (dsh-bridge-test--view-turn
                       1 5001 (list (dsh-bridge-test--view-segment "done")) 5002))
            (dsh-bridge--turns-cache nil)
+           (dsh-bridge--turns-changed-timers nil)
            (dsh-bridge--session-status nil)
            (replayed nil))
       (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
@@ -9403,6 +9406,44 @@ the refetch can settle a blocked turn that `/turns' cannot name."
       (dsh-bridge--notification-handle-events
        '(((kind . "replies-changed") (sessionId . "s1"))))
       (should (equal refreshed '("s1"))))))
+
+(ert-deftest dsh-bridge-turns-changed-schedule-coalesces-a-burst ()
+  "A burst of turn-change nudges runs one refresh per throttle window.
+A multi-step turn emits a `replies-changed' frame per committed message;
+each frame must not queue its own synchronous `/turns' fetch."
+  (let* ((sid "coalesce-test-session")
+         (dsh-bridge--turns-changed-timers nil)
+         (refreshed nil))
+    (cl-letf (((symbol-function 'dsh-bridge--view-turns-cache-refresh)
+               (lambda (id) (push id refreshed))))
+      (dotimes (_ 10)
+        (dsh-bridge--turns-changed-schedule sid))
+      ;; Only one timer is pending during the burst.
+      (should (= (length dsh-bridge--turns-changed-timers) 1))
+      (should-not (member sid refreshed))
+      (sleep-for (+ dsh-bridge--turns-changed-delay 0.15))
+      (should (= (seq-count (lambda (id) (equal id sid)) refreshed) 1))
+      ;; Once it has fired, the next nudge opens a new window.
+      (dsh-bridge--turns-changed-schedule sid)
+      (sleep-for (+ dsh-bridge--turns-changed-delay 0.15))
+      (should (= (seq-count (lambda (id) (equal id sid)) refreshed) 2))
+      (should-not dsh-bridge--turns-changed-timers))))
+
+(ert-deftest dsh-bridge-turns-changed-schedule-keys-by-session ()
+  "Throttling one session's refreshes does not swallow another's."
+  (let* ((s1 "coalesce-a")
+         (s2 "coalesce-b")
+         (dsh-bridge--turns-changed-timers nil)
+         (refreshed nil))
+    (cl-letf (((symbol-function 'dsh-bridge--view-turns-cache-refresh)
+               (lambda (id) (push id refreshed))))
+      (dsh-bridge--turns-changed-schedule s1)
+      (dsh-bridge--turns-changed-schedule s2)
+      (should (= (length dsh-bridge--turns-changed-timers) 2))
+      (sleep-for (+ dsh-bridge--turns-changed-delay 0.15))
+      (should (equal (sort (seq-filter (lambda (id) (member id (list s1 s2))) refreshed)
+                           #'string<)
+                     (list s1 s2))))))
 
 (ert-deftest dsh-bridge-status-reprint-row-repaints-cell ()
   "Reprinting a sessions-list row repaints a changed status cell in place."

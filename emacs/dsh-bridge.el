@@ -1258,13 +1258,13 @@ Currently supported events are:
 	;; segment baseline does the same check, so a missed frame
 	;; only delays the refresh, never strands the note.
 	(dsh-bridge--view-answer-note-clear id)
-	(run-at-time 0 nil #'dsh-bridge--turns-changed id))
+	(dsh-bridge--turns-changed-schedule id))
        ((equal kind "activity-changed")
 	;; A nudge, like `replies-changed', but one nobody asked for while the
 	;; session's views render no activity: skip the refetch entirely then,
 	;; rather than paying for a fetch whose result nothing displays.
 	(when (dsh-bridge--session-activity-shown-p id)
-	  (run-at-time 0 nil #'dsh-bridge--turns-changed id)))
+	  (dsh-bridge--turns-changed-schedule id)))
        ((equal kind "compaction")
 	(dsh-bridge--compaction-notify id event))
        ((equal kind "queue-changed")
@@ -1348,7 +1348,7 @@ the refetches an `end' frame implies."
 	    (delete id dsh-bridge--sessions-compacting))
       ;; The deferred `/turns' refetch runs for every `end' frame,
       ;; even a `persistence' failure.
-      (run-at-time 0 nil #'dsh-bridge--turns-changed id)
+      (dsh-bridge--turns-changed-schedule id)
       ;; Context re-seed is a forced refetch (a `context' SSE frame is
       ;; not emitted on every host), and feeds the header line.
       (run-at-time 0 nil
@@ -4037,12 +4037,43 @@ performing any further network request."
 	     (not (dsh-bridge--view-turn-renders-empty-p newest))
 	     (dsh-bridge--view-fill session-id newest nil t t))))))
 
+(defconst dsh-bridge--turns-changed-delay 0.2
+  "Seconds to coalesce turn-change nudges for one session.
+A multi-step turn emits one `replies-changed' frame per committed
+assistant message.  Refreshing on every frame would run a synchronous
+`/turns' fetch and refill per step, which can block the command loop
+often enough to delay typing in another buffer.")
+
+(defvar dsh-bridge--turns-changed-timers nil
+  "Pending throttled turn refreshes, as (SESSION-ID . TIMER) cells.")
+
+(defun dsh-bridge--turns-changed-schedule (session-id)
+  "Schedule one throttled turn refresh for SESSION-ID.
+Frames are only nudges: at most one refresh is pending per session, so a
+burst rides the first timer instead of queueing a synchronous fetch per
+frame.  The refresh still runs while the burst continues, once per
+`dsh-bridge--turns-changed-delay' window, so a view keeps up with a long
+turn."
+  (let ((cell (assoc session-id dsh-bridge--turns-changed-timers)))
+    ;; A live timer is the pending refresh; anything else is a stale
+    ;; placeholder (a caller that stubbed `run-at-time' in a test).
+    (unless (timerp (cdr-safe cell))
+      (setq dsh-bridge--turns-changed-timers
+	    (assoc-delete-all session-id dsh-bridge--turns-changed-timers))
+      (push (cons session-id
+		  (run-at-time dsh-bridge--turns-changed-delay nil
+			       #'dsh-bridge--turns-changed session-id))
+	    dsh-bridge--turns-changed-timers))))
+
 (defun dsh-bridge--turns-changed (session-id)
   "Handle a turn change for SESSION-ID.
-This is called, deferred, from the notifications handler when it
-receives `replies-changed', `activity-changed', or a compaction-end
-frame.  Refresh the turn list, updating turn indicators in the header
-line, then refill every turn-following view."
+This is called, deferred and throttled by
+`dsh-bridge--turns-changed-schedule', from the notifications handler
+when it receives `replies-changed', `activity-changed', or a
+compaction-end frame.  Refresh the turn list, updating turn indicators
+in the header line, then refill every turn-following view."
+  (setq dsh-bridge--turns-changed-timers
+	(assoc-delete-all session-id dsh-bridge--turns-changed-timers))
   (dsh-bridge--view-turns-cache-refresh session-id)
   (dsh-bridge--view-follow-refill session-id))
 
@@ -5383,7 +5414,7 @@ non-nil, is the ms-epoch at which the prompt was sent."
       ;; one refresh; it is idempotent, and a frame arriving after this fetch
       ;; still refills normally.
       (when (with-current-buffer buf dsh-bridge--view-waiting)
-	(run-at-time 0 nil #'dsh-bridge--turns-changed session-id))
+	(dsh-bridge--turns-changed-schedule session-id))
       buf)))
 
 (defun dsh-bridge--prompt-exit (sent-session-id &optional window sent-at)
