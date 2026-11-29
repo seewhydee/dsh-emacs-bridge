@@ -42,8 +42,8 @@ protocol).
 
 **Target:** `dsh-v0.2.2-rc.5` (`9c2670d3bce5275e0d1610272958121af87787bb`,
 released 2026-11-18), checked out and built in `../deepseek-harness-release`.
-`master` is verified alongside it at `dsh-v0.2.3-alpha.2`
-(`4b399c39a6d1479cd84ca591b4d7c88e24d38a96`, 2026-11-22).
+`master` is verified alongside it at `dsh-v0.2.3-alpha.3`
+(`841f76d3c51966375ebed9b25512ebce4ac02079`, 2026-11-28).
 
 | Accommodation | Why it exists | Retire when |
 |---|---|---|
@@ -53,20 +53,39 @@ released 2026-11-18), checked out and built in `../deepseek-harness-release`.
 No other release-specific accommodations are in the tree. The
 connection-auth route field, in-process RPC, client slot shape, settings op
 type, and client module-table wrapper were audited against rc.5 and
-`0.2.3-alpha.2`: they use APIs both generations have, or fields they ignore.
+`0.2.3-alpha.3`: they use APIs both generations have, or fields they ignore.
 The `sessionQuery.inspectSession` removal does not touch the bridge (it reads
 through `observeSession`); the system-message section update and the
 compaction-summary view change likewise do not reach it (it consumes its own
 listed event types and the `compaction/summary` event's `shadowedTokenCount`,
-not the Chat marker). The `peerDependencies` range is the declared install
-floor, not a tested matrix; this section is what has been verified.
+not the Chat marker).
+
+The alpha.3 client generation also moved the browser side. The shell and its
+bundles now run on React 19, so the client dev dependencies are React 19 and
+`@types/react` 19 (host code does not import React); rc.5's client
+declarations still compile against those types. `ui-slots`, `ui-primitives`,
+and `ui-dockkit` became `immediately` dynamic plugin packages whose `/client`
+subpath is the repository's recommended spelling, but the published root keeps
+the same declarations and the module-table entry, so the bridge keeps its
+package-root imports (rc.5 has no `/client` subpath for them). The replicated
+client build preset follows the new contract: a `<row>/client` import leaves
+the module table rather than being inlined, and `INLINE_SAFE` gained the new
+wire subpaths. The new `side` session origin is filtered from the roster and
+the default-target fallback like a subagent child, while an explicit id still
+resolves (a side conversation has no parent ownership). The host's new
+plugin-compatibility gate reads `engines.dsh`, else the `@deepseek-ai/dsh-*`
+peers, with prereleases participating; the declared `^0.2.0-rc.1` floor still
+accepts both supported generations.
+
+The `peerDependencies` range is the declared install floor, not a tested
+matrix; this section is what has been verified.
 
 **Verification** for the target and for master: `make build && make test`, then
 the integration suite against each checkout (`make integration-test` with
 `DSH_BRIDGE_DSH_COMMAND` and `DSH_BRIDGE_FIXTURE_CWD` pointing at it; see
 `integration/README.md`).
 
-Last verified 2026-11-23: rc.5 and `0.2.3-alpha.2` both green — Vitest 82/82
+Last verified 2026-11-29: rc.5 and `0.2.3-alpha.3` both green — Vitest 82/82
 and the batch ERT 22/22 against each, `make build && make test`, and a
 host/client typecheck against each tree's declarations.
 

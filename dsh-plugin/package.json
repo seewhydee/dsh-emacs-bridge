@@ -73,8 +73,8 @@
     "@deepseek-ai/dsh-workspace": "^0.2.2-rc.2",
     "@deepseek-ai/schemastery": "^3.19.0",
     "@types/node": "^22.20.5",
-    "@types/react": "^18.3.31",
-    "react": "^18.3.1",
+    "@types/react": "~19.3",
+    "react": "^19.3.1",
     "tsdown": "^0.22.2",
     "typescript": "^5.9.3",
     "vitest": "^4.1.8"

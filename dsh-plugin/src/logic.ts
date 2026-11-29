@@ -413,6 +413,8 @@ export interface SessionEventLike {
 export interface LiveSessionLike {
   id: string
   header: { cwd?: string; createdAt: number }
+  /** The header's product classification (`'subagent'`, `'side'`, or absent). */
+  origin?: string
   events: readonly SessionEventLike[]
   /** Whether the live agent is actively processing a turn (not yet quiesced). */
   running: boolean
@@ -1983,6 +1985,18 @@ export function isSubagentChild(origin: string | undefined): boolean {
 }
 
 /**
+ * Whether a session is a hidden child of another session: a subagent child
+ * (`origin: 'subagent'`) or a side conversation (`origin: 'side'`, a `/side`
+ * fork on newer hosts). Both stay out of the session roster and the
+ * last-active fallback, matching the host's own sidebar; they differ when
+ * named explicitly — only a subagent child is refused, while a side
+ * conversation is an ordinary session any route may address.
+ */
+export function isHiddenSession(origin: string | undefined): boolean {
+  return origin === 'subagent' || origin === 'side'
+}
+
+/**
  * The latest `session/title` event's title, or null. Last-wins fold of the
  * same event DSH's own session list projects as the display title; titles are
  * normalized non-empty strings, so a malformed or empty payload reads as null.
@@ -2017,11 +2031,11 @@ export function cachedTitleValue(block: ProjectionBlockLike | undefined): string
 
 /**
  * Merge live sessions with persisted (cold) headers into one inventory.
- * `live` is already filtered to targetable sessions by the caller; persisted
- * entries are skipped when subagent-owned or already present as live. A live
- * row's cwd is the host's projection when the caller supplies it, else the
- * effective directory folded from its log; a persisted row carries only a
- * header, so it serves the original project.
+ * The caller excludes subagent children from `live`; both tiers skip every
+ * hidden child (subagent or side), and a persisted entry already present as a
+ * live row is deduped. A live row's cwd is the host's projection when the
+ * caller supplies it, else the effective directory folded from its log; a
+ * persisted row carries only a header, so it serves the original project.
  */
 export function mergeSessionRows(
   live: readonly LiveSessionLike[],
@@ -2030,6 +2044,7 @@ export function mergeSessionRows(
   const liveIds = new Set<string>()
   const rows: SessionRow[] = []
   for (const session of live) {
+    if (isHiddenSession(session.origin)) continue
     const id = session.id
     liveIds.add(id)
     rows.push({
@@ -2045,7 +2060,7 @@ export function mergeSessionRows(
     })
   }
   for (const header of persisted) {
-    if (header.origin === 'subagent') continue
+    if (isHiddenSession(header.origin)) continue
     const id = header.id
     if (liveIds.has(id)) continue
     rows.push({
@@ -2094,12 +2109,13 @@ export function classifySessionId(
  * An explicit id that is live and agent-bearing is a `target`; a live id with
  * no agent is 409; an id that is persisted but not live is `cold` (the wiring
  * resumes it); an id neither live nor persisted is 404. With no explicit id,
- * the most recently active live session wins as before; when nothing is live
- * and agent-bearing, the most recent cold session (by `createdAt`, excluding
- * subagent origin) is returned as `cold` so the wiring resumes it — matching
- * the web UI's invisible-resume model after a `dsh web` restart. No id in
- * either tier is 409. `hasAgent` is supplied by the caller (it consults the
- * live agent registry).
+ * the most recently active live session wins; hidden-child rows (subagent or
+ * side) are skipped in both fallbacks, and when nothing is live and
+ * agent-bearing, the most recent cold session (by `createdAt`, excluding
+ * hidden-child origin) is returned as `cold` so the wiring resumes it —
+ * matching the web UI's invisible-resume model after a `dsh web` restart. No
+ * id in either tier is 409. `hasAgent` is supplied by the caller (it consults
+ * the live agent registry).
  *
  * `archivedIds` names sessions the workspace registry has archived. Archiving
  * does not dispose a live session's agent, so an archived session can appear in
@@ -2114,9 +2130,9 @@ export function resolveTargetId(
   hasAgent: (id: string) => boolean,
   archivedIds: ReadonlySet<string>,
 ): ResolveTargetResult {
-  // The explicit-id classification keeps subagent-origin ids so the resume arm
-  // (and its ownership guard) can answer 409 for them; only the bare fallback,
-  // which must never target a subagent on its own, skips that origin.
+  // The explicit-id classification keeps hidden-child ids so the resume arm
+  // (and its ownership guard) can answer 409 for a subagent child; only the
+  // bare fallback, which must never target one on its own, skips that origin.
   const liveIds = new Set(live.map(session => session.id))
   const persistedIds = new Set(persisted.map(header => header.id))
   if (explicitId !== undefined) {
@@ -2132,6 +2148,7 @@ export function resolveTargetId(
   let bestTime = -Infinity
   for (const session of live) {
     if (archivedIds.has(session.id)) continue
+    if (isHiddenSession(session.origin)) continue
     if (!hasAgent(session.id)) continue
     const time = session.events.at(-1)?.time ?? session.header.createdAt
     if (time > bestTime) {
@@ -2143,7 +2160,7 @@ export function resolveTargetId(
   let bestCold: string | undefined
   let bestCreated = -Infinity
   for (const header of persisted) {
-    if (header.origin === 'subagent') continue
+    if (isHiddenSession(header.origin)) continue
     if (archivedIds.has(header.id)) continue
     if (header.createdAt > bestCreated) {
       bestCreated = header.createdAt
@@ -2162,10 +2179,11 @@ export type ReadTargetResult =
 /**
  * Resolve the session id a read-only report should observe. Same precedence as
  * `resolveTargetId` — an explicit id, then last-active live, then the most
- * recent cold session (skipping subagent origin) — but deliberately WITHOUT
- * the live-agent requirement: describing a live session whose agent is not
- * attached is still a read, so it must not 409 the way a write target does.
- * Nothing is resumed here; the caller only observes the returned id.
+ * recent cold session, both fallbacks skipping hidden-child origin — but
+ * deliberately WITHOUT the live-agent requirement: describing a live session
+ * whose agent is not attached is still a read, so it must not 409 the way a
+ * write target does. Nothing is resumed here; the caller only observes the
+ * returned id.
  */
 export function resolveReadTargetId(
   explicitId: string | undefined,
@@ -2185,6 +2203,7 @@ export function resolveReadTargetId(
   let best: string | undefined
   let bestTime = -Infinity
   for (const session of live) {
+    if (isHiddenSession(session.origin)) continue
     const time = session.events.at(-1)?.time ?? session.header.createdAt
     if (time > bestTime) {
       bestTime = time
@@ -2195,7 +2214,7 @@ export function resolveReadTargetId(
   let bestCold: string | undefined
   let bestCreated = -Infinity
   for (const header of persisted) {
-    if (header.origin === 'subagent') continue
+    if (isHiddenSession(header.origin)) continue
     if (header.createdAt > bestCreated) {
       bestCreated = header.createdAt
       bestCold = header.id

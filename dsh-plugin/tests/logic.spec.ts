@@ -41,6 +41,7 @@ import {
   goalChangedMessage,
   hostnameOf,
   isCompletedTurnAnchor,
+  isHiddenSession,
   isLoopbackAddress,
   isLoopbackHostname,
   isLoopbackOrigin,
@@ -60,6 +61,7 @@ import {
   queueCountsFromWire,
   queueMutationStatus,
   repliesChangedMessage,
+  resolveReadTargetId,
   resolveTargetId,
   rpcArgsPayload,
   rpcRequestFrame,
@@ -98,10 +100,11 @@ import {
   type WorkspaceLike,
 } from '../src/logic.ts'
 
-function liveSession(id: string, opts: { cwd?: string; cwdOverride?: string | null; createdAt?: number; eventTimes?: number[]; events?: SessionEventLike[]; running?: boolean } = {}): LiveSessionLike {
+function liveSession(id: string, opts: { cwd?: string; cwdOverride?: string | null; createdAt?: number; eventTimes?: number[]; events?: SessionEventLike[]; running?: boolean; origin?: string } = {}): LiveSessionLike {
   return {
     id,
     header: { cwd: opts.cwd, createdAt: opts.createdAt ?? 0 },
+    origin: opts.origin,
     events: opts.events ?? (opts.eventTimes ?? []).map(time => ({ time })),
     running: opts.running ?? false,
     ...opts.cwdOverride === undefined ? {} : { cwd: opts.cwdOverride },
@@ -662,6 +665,18 @@ describe('isSubagentChild', () => {
   })
 })
 
+describe('isHiddenSession', () => {
+  it('treats subagent and side origins as hidden children', () => {
+    expect(isHiddenSession('subagent')).toBe(true)
+    expect(isHiddenSession('side')).toBe(true)
+  })
+
+  it('keeps ordinary and unknown origins visible', () => {
+    expect(isHiddenSession(undefined)).toBe(false)
+    expect(isHiddenSession('fork')).toBe(false)
+  })
+})
+
 describe('mergeSessionRows', () => {
   it('marks live sessions and computes lastActive from the newest event', () => {
     const rows = mergeSessionRows(
@@ -710,10 +725,14 @@ describe('mergeSessionRows', () => {
     expect(rows[0]!.cwd).toBe('/w')
   })
 
-  it('marks persisted sessions as not running and skips subagent headers', () => {
+  it('marks persisted sessions as not running and skips hidden-child headers', () => {
     const rows = mergeSessionRows(
       [],
-      [header('a', { createdAt: 1 }), header('sub', { origin: 'subagent' })],
+      [
+        header('a', { createdAt: 1 }),
+        header('sub', { origin: 'subagent' }),
+        header('side', { origin: 'side' }),
+      ],
     )
     expect(rows).toEqual([{ id: 'a', title: null, cwd: null, live: false, running: false, createdAt: 1 }])
   })
@@ -721,6 +740,14 @@ describe('mergeSessionRows', () => {
   it('passes through a persisted title', () => {
     const rows = mergeSessionRows([], [header('a', { createdAt: 1, title: 'saved title' })])
     expect(rows[0]!.title).toBe('saved title')
+  })
+
+  it('skips live side conversations', () => {
+    const rows = mergeSessionRows(
+      [liveSession('a', { createdAt: 10 }), liveSession('side', { createdAt: 20, origin: 'side' })],
+      [],
+    )
+    expect(rows.map(row => row.id)).toEqual(['a'])
   })
 
   it('dedupes persisted sessions that are already live', () => {
@@ -841,6 +868,7 @@ describe('workspaceTitleConflict', () => {
 describe('resolveTargetId', () => {
   const live = [liveSession('a', { createdAt: 10, eventTimes: [40] }), liveSession('b', { createdAt: 20, eventTimes: [50] })]
   const persisted = [header('c', { createdAt: 30 }), header('d', { createdAt: 25, origin: 'subagent' })]
+  const persistedSide = [header('c', { createdAt: 30 }), header('side', { createdAt: 40, origin: 'side' })]
 
   it('honors an explicit live id', () => {
     const result = resolveTargetId('a', live, [], () => true, new Set())
@@ -865,6 +893,17 @@ describe('resolveTargetId', () => {
   it('treats an explicit subagent-origin persisted id as cold (resume guard rejects it)', () => {
     const result = resolveTargetId('d', live, persisted, () => true, new Set())
     expect(result).toEqual({ kind: 'cold', id: 'd' })
+  })
+
+  it('treats an explicit side-origin persisted id as cold (it is addressable, just not listed)', () => {
+    const result = resolveTargetId('side', live, persistedSide, () => true, new Set())
+    expect(result).toEqual({ kind: 'cold', id: 'side' })
+  })
+
+  it('keeps an explicit live side conversation addressable', () => {
+    const liveSide = liveSession('side', { createdAt: 60, eventTimes: [60], origin: 'side' })
+    expect(resolveTargetId('side', [liveSide], [], () => true, new Set()))
+      .toEqual({ kind: 'target', id: 'side' })
   })
 
   it('still resolves an explicit archived id, leaving the 409 to the route fence', () => {
@@ -913,6 +952,20 @@ describe('resolveTargetId', () => {
     expect(result).toEqual({ kind: 'cold', id: 'c' })
   })
 
+  it('skips side-origin sessions when picking the cold fallback', () => {
+    const result = resolveTargetId(undefined, [], persistedSide, () => true, new Set())
+    expect(result).toEqual({ kind: 'cold', id: 'c' })
+  })
+
+  it('skips live side conversations when picking last-active', () => {
+    const liveWithSide = [
+      liveSession('a', { createdAt: 10, eventTimes: [40] }),
+      liveSession('side', { createdAt: 60, eventTimes: [60], origin: 'side' }),
+    ]
+    expect(resolveTargetId(undefined, liveWithSide, [], () => true, new Set()))
+      .toEqual({ kind: 'target', id: 'a' })
+  })
+
   it('reports no active session with 409 when nothing is live or persisted', () => {
     const result = resolveTargetId(undefined, [], [], () => true, new Set())
     expect(result).toEqual({ kind: 'error', status: 409, message: 'no active session' })
@@ -921,6 +974,35 @@ describe('resolveTargetId', () => {
   it('reports no active session with 409 when every candidate is archived', () => {
     const result = resolveTargetId(undefined, live, persisted, () => true, new Set(['a', 'b', 'c', 'd']))
     expect(result).toEqual({ kind: 'error', status: 409, message: 'no active session' })
+  })
+})
+
+describe('resolveReadTargetId', () => {
+  it('serves an explicit hidden-child id as a read target', () => {
+    const persisted = [header('side', { createdAt: 40, origin: 'side' })]
+    expect(resolveReadTargetId('side', [], persisted))
+      .toEqual({ kind: 'target', id: 'side', live: false })
+  })
+
+  it('serves an explicit live side conversation as a live read target', () => {
+    const live = [liveSession('side', { createdAt: 40, origin: 'side' })]
+    expect(resolveReadTargetId('side', live, []))
+      .toEqual({ kind: 'target', id: 'side', live: true })
+  })
+
+  it('skips hidden-child sessions when picking the cold fallback', () => {
+    const persisted = [header('c', { createdAt: 30 }), header('side', { createdAt: 40, origin: 'side' })]
+    expect(resolveReadTargetId(undefined, [], persisted))
+      .toEqual({ kind: 'target', id: 'c', live: false })
+  })
+
+  it('skips live hidden children when picking last-active', () => {
+    const live = [
+      liveSession('a', { createdAt: 10, eventTimes: [20] }),
+      liveSession('side', { createdAt: 40, eventTimes: [50], origin: 'side' }),
+    ]
+    expect(resolveReadTargetId(undefined, live, []))
+      .toEqual({ kind: 'target', id: 'a', live: true })
   })
 })
 

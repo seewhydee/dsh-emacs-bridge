@@ -84,6 +84,8 @@
   "Accumulated stdout from the fixture launcher.")
 (defvar dsh-bridge-it--fixture nil
   "The parsed fixture facts alist, or nil.")
+(defvar dsh-bridge-it--fixture-args nil
+  "Extra launcher CLI arguments for the next `dsh-bridge-it--with-fixture' boot.")
 
 (defun dsh-bridge-it--fixture-filter (_proc string)
   "Accumulate STRING from the fixture launcher into `dsh-bridge-it--fixture-output'."
@@ -121,10 +123,12 @@
 (defun dsh-bridge-it--boot-fixture (&optional args)
   "Boot one fixture via the launcher CLI; return its facts alist.
 ARGS are extra launcher CLI arguments, e.g. (\"--port\" \"12345\") to reuse
-a just-released port."
+a just-released port.  `dsh-bridge-it--fixture-args' is appended first, so a
+test can disable a host row without repeating the whole boot."
   (dsh-bridge-it--boot-fixture-process
    (append (list "node"
                  (expand-file-name "host/launch.mjs" dsh-bridge-it--directory))
+           dsh-bridge-it--fixture-args
            args)))
 
 (defun dsh-bridge-it--boot-fixture-on-home (home)
@@ -273,6 +277,16 @@ question cannot leak into another test's pending-question logic."
          (kill-buffer buffer)))
      (dsh-bridge-notifications-stop)
      (dsh-bridge-it--kill-fixture)))
+
+(defmacro dsh-bridge-it--with-goal-fixture (&rest body)
+  "Boot one fixture without the host's goal round driver, run BODY, tear down.
+An armed goal on an idle agent starts automatic rounds immediately, and the
+mock's unscripted replies let a current host exhaust the round budget before
+the first report read.  The goal-command tests own the command and route
+lifecycle, not auto-continuation, so the driver is disabled for determinism."
+  (declare (indent 0) (debug t))
+  `(let ((dsh-bridge-it--fixture-args '("--disable" "goal-round-driver")))
+     (dsh-bridge-it--with-fixture ,@body)))
 
 (defun dsh-bridge-it--notifications-start ()
   "Connect the live notification listener to the current fixture.
@@ -1441,7 +1455,7 @@ goal at all (it is the one operation that does not require a current goal),
 while every other operation must refuse without one.  Each step is checked
 against the host's report, the cached goal the header cell and menu render,
 and the message the command reports."
-  (dsh-bridge-it--with-fixture
+  (dsh-bridge-it--with-goal-fixture
     (let ((session-id (dsh-bridge-it--create-session
                        (expand-file-name "../" dsh-bridge-it--directory))))
       (dsh-bridge-it--with-prompt session-id
@@ -1569,7 +1583,7 @@ straight through the host's own routes, so the caches and the header cell
 can move only if the live `goal' frame (and the phase change it carries) is
 delivered and folded.  Waiting for the response headers first avoids racing
 the stream's connect, since the frames are not replayed."
-  (dsh-bridge-it--with-fixture
+  (dsh-bridge-it--with-goal-fixture
     (let ((session-id (dsh-bridge-it--create-session
                        (expand-file-name "../" dsh-bridge-it--directory))))
       (dsh-bridge-it--notifications-start)

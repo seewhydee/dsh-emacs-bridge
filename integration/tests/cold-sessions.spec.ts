@@ -192,10 +192,17 @@ describe('cold (persisted-only) session listing', () => {
       writeFileSync(recordPath, JSON.stringify(stored))
 
       second = await launch({ dshHome, timeoutMs: 120000 })
-      const sessions = await get(second, '/dsh-bridge/sessions')
-      expect(sessions.status).toBe(200)
-      const row = sessions.body.sessions.find((session) => session.id === id)
-      expect(row).toBeDefined()
+      // The projection-cache storage table loads lazily on the first cold
+      // read, so a roster request that arrives before it is ready falls back
+      // to the log (the durable title). Poll until the cache face answers: a
+      // bridge that never consults the predecessor block still times out and
+      // fails, while this removes a boot-time race from the assertion.
+      const row = await poll(async () => {
+        const sessions = await get(second, '/dsh-bridge/sessions')
+        if (sessions.status !== 200) return undefined
+        const found = sessions.body.sessions.find((session) => session.id === id)
+        return found?.title === sentinel ? found : undefined
+      }, 30000)
       expect(row.live).toBe(false)
       expect(row.title).toBe(sentinel)
     } finally {

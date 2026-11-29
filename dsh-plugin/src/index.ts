@@ -292,6 +292,7 @@ import {
   goalChangedMessage,
   imageInputUnsupported,
   isCompletedTurnAnchor,
+  isHiddenSession,
   isLoopbackAddress,
   isQuestionCancelRejection,
   isSubagentChild,
@@ -1237,13 +1238,20 @@ export function apply(ctx: Context, config?: Config): void {
     return contextOccupancy(registry?.snapshot(session).values.contextPressure)
   }
 
-  /** Live sessions the bridge may target, shaped for the pure logic. */
+  /**
+   * Live sessions the bridge may target, shaped for the pure logic. Subagent
+   * children stay out entirely (the ownership fence answers an explicit id);
+   * side conversations stay in for explicit addressing and carry their origin
+   * so the pure roster and default-target loops skip them, as the host's
+   * sidebar does.
+   */
   function targetableSessions(): LiveSessionLike[] {
     return sessions.list()
       .filter(session => !isSubagentChild(session.header.origin))
       .map((session): LiveSessionLike => ({
         id: String(session.id),
         header: { cwd: session.header.cwd, createdAt: session.header.createdAt },
+        origin: session.header.origin,
         events: session.snapshotEvents(),
         running: ctx.agents.get(session.id)?.status === 'running',
         cwd: sessionCwd(session),
@@ -1949,7 +1957,7 @@ export function apply(ctx: Context, config?: Config): void {
       cwd: header.cwd,
       createdAt: header.createdAt,
       origin: header.origin,
-      title: header.origin === 'subagent' ? null : await coldSessionTitle(cache, sessionPersistence, header),
+      title: isHiddenSession(header.origin) ? null : await coldSessionTitle(cache, sessionPersistence, header),
     })))
     const rows = mergeSessionRows(targetableSessions(), persisted)
     const workspaceRegistry = ctx.get('workspaceRegistry') as WorkspaceRegistryService | undefined

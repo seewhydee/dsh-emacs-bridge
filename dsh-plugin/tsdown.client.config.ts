@@ -44,16 +44,27 @@ function requestedExternal(): ReadonlySet<string> {
 
 const requested = requestedExternal()
 
-/** Whether an import specifier is answered by the loader module table. */
+/** One specifier as the module table keys it: a `<row>/client` spelling names the `<row>` entry. */
+function stripClientSuffix(specifier: string): string {
+  return specifier.endsWith('/client') ? specifier.slice(0, -'/client'.length) : specifier
+}
+
+/**
+ * Whether an import specifier is answered by the loader module table. A
+ * `<row>/client` spelling covers the same entry as `<row>`: the module table
+ * resolves a suffix it does not hold exactly, and the preset applies the same
+ * rule, so a bundle never inlines a private copy of a shared row.
+ */
 function isExternal(specifier: string): boolean {
-  return (PLATFORM_MODULES as readonly string[]).includes(specifier)
-    || (PRELOADED_CLIENT_EXTERNALS as readonly string[]).includes(specifier)
-    || requested.has(specifier)
+  const row = stripClientSuffix(specifier)
+  return (PLATFORM_MODULES as readonly string[]).includes(row)
+    || (PRELOADED_CLIENT_EXTERNALS as readonly string[]).includes(row)
+    || requested.has(row)
 }
 
 /** Inline-safe wire layers and vendored libraries a client bundle may carry privately. */
 const INLINE_SAFE =
-  /^(?:@deepseek-ai\/dsh-(?:file-reference|fs-patch|session|llm|tools|brand|error|official-bundles|deque|output-retention|typert-protocol|util-crypto|util-text-search|util-time|util-values|util-workspace-path)(?:\/|$)|@deepseek-ai\/dsh-util-file-drag$|@deepseek-ai\/dsh-token-meter\/client$|@deepseek-ai\/dsh-commands\/builtin$|@deepseek-ai\/dsh-native-command\/types$|@deepseek-ai\/dsh-host-open-in-app\/shared$|@deepseek-ai\/dsh-plugin-manager\/registry$|@deepseek-ai\/dsh-plugin-market-index\/source$|@deepseek-ai\/dsh-agent-preset-registry\/display$|@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$|@deepseek-ai\/dsh-spill-policy\/notice$)/
+  /^(?:@deepseek-ai\/dsh-(?:file-reference|fs-patch|session|llm|tools|brand|error|official-bundles|deque|output-retention|typert-protocol|util-code-language|util-crypto|util-text-search|util-time|util-values|util-workspace-path)(?:\/|$)|@deepseek-ai\/dsh-util-file-drag$|@deepseek-ai\/dsh-token-meter\/client$|@deepseek-ai\/dsh-commands\/builtin$|@deepseek-ai\/dsh-native-command\/types$|@deepseek-ai\/dsh-host-open-in-app\/shared$|@deepseek-ai\/dsh-plugin-manager\/(?:grammar|registry)$|@deepseek-ai\/dsh-plugin-market-index\/source$|@deepseek-ai\/dsh-agent-preset-registry\/display$|@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$|@deepseek-ai\/dsh-api-session-controller\/client\/directories$|@deepseek-ai\/dsh-spill-policy\/notice$)/
 const VENDORED_LIBRARY = /^@deepseek-ai\/(?:(?:cosmokit|schemastery)(?:\/|$)|cordis-plugin-timer$)/
 const GENERATED_REMOTE = /^@deepseek-ai\/dsh-[a-z0-9]+(?:-[a-z0-9]+)*\/remote$/
 
