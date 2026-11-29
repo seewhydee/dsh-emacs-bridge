@@ -4038,22 +4038,17 @@ performing any further network request."
 	     (dsh-bridge--view-fill session-id newest nil t t))))))
 
 (defconst dsh-bridge--turns-changed-delay 0.2
-  "Seconds to coalesce turn-change nudges for one session.
+  "Seconds to coalesce turn-change nudges for each session.
 A multi-step turn emits one `replies-changed' frame per committed
-assistant message.  Refreshing on every frame would run a synchronous
-`/turns' fetch and refill per step, which can block the command loop
-often enough to delay typing in another buffer.")
+assistant message.  This avoids running a synchronous `/turns' fetch and
+refill on every frame, which leads to lag in Emacs.")
 
 (defvar dsh-bridge--turns-changed-timers nil
-  "Pending throttled turn refreshes, as (SESSION-ID . TIMER) cells.")
+  "Alist of (SESSION-ID . TIMER) for pending turn refreshes.")
 
 (defun dsh-bridge--turns-changed-schedule (session-id)
-  "Schedule one throttled turn refresh for SESSION-ID.
-Frames are only nudges: at most one refresh is pending per session, so a
-burst rides the first timer instead of queueing a synchronous fetch per
-frame.  The refresh still runs while the burst continues, once per
-`dsh-bridge--turns-changed-delay' window, so a view keeps up with a long
-turn."
+  "Schedule a turn refresh for SESSION-ID.
+The refresh is throttled by `dsh-bridge--turns-changed-delay'."
   (let ((cell (assoc session-id dsh-bridge--turns-changed-timers)))
     ;; A live timer is the pending refresh; anything else is a stale
     ;; placeholder (a caller that stubbed `run-at-time' in a test).
@@ -4067,11 +4062,10 @@ turn."
 
 (defun dsh-bridge--turns-changed (session-id)
   "Handle a turn change for SESSION-ID.
-This is called, deferred and throttled by
-`dsh-bridge--turns-changed-schedule', from the notifications handler
-when it receives `replies-changed', `activity-changed', or a
-compaction-end frame.  Refresh the turn list, updating turn indicators
-in the header line, then refill every turn-following view."
+This is called from the notifications handler when it receives
+`replies-changed', `activity-changed', or a compaction-end frame.
+Refresh the turn list, updating turn indicators in the header line, then
+refill every turn-following view."
   (setq dsh-bridge--turns-changed-timers
 	(assoc-delete-all session-id dsh-bridge--turns-changed-timers))
   (dsh-bridge--view-turns-cache-refresh session-id)
