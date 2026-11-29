@@ -11,11 +11,14 @@ user interface is designed to closely follow Emacs conventions.
 
 ## Installation
 
-The bridge consists of two components: a DeepSeek Harness plugin
-(`dsh-emacs-bridge`), and an Emacs package to interact with the
-harness.  The package ships the baseline library `dsh-bridge.el` plus
-an optional companion, `dsh-bridge-extras.el`; the baseline never
-loads the companion on its own.
+The bridge consists of two components: (i) a DSH plugin named
+`dsh-emacs-bridge`, and (ii) an Emacs package named `dsh-bridge`.
+
+The bridge communicates with Emacs using a custom loopback-only
+HTTP+SSE interface, not the Agent Client Protocol (ACP).  In DSH, ACP
+is supported via a separate automation-only profile that leaves out
+some features the Emacs side wants (access to session titles, queries,
+etc.).
 
 ### Requirements
 
