@@ -22,8 +22,9 @@
 ;; Optional companion to `dsh-bridge'.  DSH-View supplies the turn overview;
 ;; this library shows only the activity item at point: one reasoning block,
 ;; one logical tool invocation, or one orphan result.  Detail is fetched on
-;; demand through the read-only `/details/item' route.  Nothing is inserted
-;; into DSH-View or its incremental rendering state.
+;; demand through the read-only `/details/item' route.  Separately, DSH-View
+;; calls the LaTeX span annotator here while inserting a reply segment; the
+;; inspector itself never touches DSH-View's incremental rendering state.
 
 ;;; Code:
 
@@ -792,6 +793,182 @@ Reads the view buffers' bindings only; it does not open or refresh one."
     ["Quit Window" quit-window
      :keys "q"
      :help "Dismiss this buffer"]))
+
+;;; LaTeX spans in DSH-View
+
+;; DSH-View calls `dsh-bridge-extras-latex-annotate' while it inserts a
+;; committed reply segment.  The baseline scanner finds the equation spans;
+;; this library tags each with `dsh-bridge--latex-property' (ID, source, TeX,
+;; display flag, renderability) and gives it one overlay carrying the source
+;; tooltip, mouse face, and copy-source keymap.  The reply text is never
+;; edited, so pending and failed equations show their source, region copy and
+;; search still see it, and completion only sets the overlay's `display'.
+;; Overlays carry the presentation because Markdown mode's font-lock owns
+;; `display', `keymap', `help-echo', and `mouse-face' as
+;; `font-lock-extra-managed-props' and removes them on refontification.
+
+(define-error 'dsh-bridge-extras-latex-error
+  "LaTeX span annotation failed")
+
+(defvar dsh-bridge-extras--latex-next-id 0
+  "Last ID allocated to a DSH-View LaTeX span.
+IDs are never reused, so a stale response cannot match a rebuilt span.")
+
+(defvar dsh-bridge-extras--latex-registry (make-hash-table :test #'eql)
+  "Map a live span's ID to (OVERLAY . PLIST).")
+
+(defvar-keymap dsh-bridge-extras--latex-keymap
+  :doc "Keymap on a DSH-View LaTeX span overlay."
+  "C-c C-w" #'dsh-bridge-extras-latex-copy-source)
+
+(defun dsh-bridge-extras-latex-annotate (start end records)
+  "Tag the LaTeX spans in RECORDS between START and END.
+START and END delimit the just-inserted reply segment; each RECORD's BEG
+and END are offsets into it.  Each span gets a
+`dsh-bridge--latex-property' plist and one overlay with `help-echo',
+`mouse-face', and the copy-source keymap.  The buffer text is not changed.
+
+On failure, signal `dsh-bridge-extras-latex-error' after removing any
+properties and overlays already added."
+  (let ((spans nil))
+    ;; Validate every span first, so a bad record changes nothing.
+    (dolist (record records)
+      (let ((from (+ start (nth 0 record)))
+            (to (+ start (nth 1 record))))
+        (unless (and (<= start from) (< from to) (<= to end))
+          (signal 'dsh-bridge-extras-latex-error
+                  (list "equation span out of range")))
+        (push (list from to record) spans)))
+    (setq spans (nreverse spans))
+    (add-hook 'kill-buffer-hook
+              #'dsh-bridge-extras--latex-reap-buffer nil t)
+    (let ((inhibit-read-only t)
+          (created nil))
+      (condition-case err
+          (progn
+            (dolist (span spans)
+              (let* ((from (nth 0 span))
+                     (to (nth 1 span))
+                     (record (nth 2 span))
+                     (source (buffer-substring-no-properties from to))
+                     (id (setq dsh-bridge-extras--latex-next-id
+                               (1+ dsh-bridge-extras--latex-next-id)))
+                     (plist (list :id id :source source
+                                  :tex (nth 3 record)
+                                  :display (nth 2 record)
+                                  :renderable (nth 4 record)))
+                     (overlay (make-overlay from to)))
+                ;; Track the overlay before doing anything else that
+                ;; could signal, so the cleanup below can delete it.
+                (push (cons id overlay) created)
+                (overlay-put overlay 'dsh-bridge-latex plist)
+                (put-text-property from to dsh-bridge--latex-property plist)
+                (overlay-put overlay 'help-echo source)
+                (overlay-put overlay 'mouse-face 'highlight)
+                (overlay-put overlay 'keymap dsh-bridge-extras--latex-keymap)
+                ;; A rebuilt view erases the text; do not leave the old
+                ;; overlay covering whatever is rendered in its place.
+                (overlay-put overlay 'evaporate t)
+                ;; Source-only spans are never requested or completed;
+                ;; registering them would only retain their state.
+                (when (nth 4 record)
+                  (puthash id (cons overlay plist)
+                           dsh-bridge-extras--latex-registry))))
+            t)
+        (error
+         (dolist (entry created)
+           (remhash (car entry) dsh-bridge-extras--latex-registry)
+           (delete-overlay (cdr entry)))
+         (dolist (span spans)
+           (remove-text-properties
+            (nth 0 span) (nth 1 span)
+            (list dsh-bridge--latex-property nil)))
+         (signal (car err) (cdr err)))))))
+
+(defun dsh-bridge-extras-latex-reap (buffer)
+  "Discard every LaTeX span overlay and ID belonging to BUFFER.
+Called when a DSH-View buffer is rebuilt or killed.  Registry entries
+whose overlays have already died are dropped as well."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (save-restriction
+        (widen)
+        (let (ids)
+          (dolist (overlay (overlays-in (point-min) (point-max)))
+            (when-let* ((plist (overlay-get overlay 'dsh-bridge-latex)))
+              (push (plist-get plist :id) ids)
+              (delete-overlay overlay)))
+          (dolist (id ids)
+            (remhash id dsh-bridge-extras--latex-registry))))))
+  (let (doomed)
+    (maphash (lambda (id cell)
+               (unless (overlay-buffer (car cell))
+                 (push id doomed)))
+             dsh-bridge-extras--latex-registry)
+    (dolist (id doomed)
+      (remhash id dsh-bridge-extras--latex-registry))))
+
+(defun dsh-bridge-extras--latex-reap-buffer ()
+  "Reap the current buffer's LaTeX spans; for `kill-buffer-hook'."
+  (condition-case nil
+      (dsh-bridge-extras-latex-reap (current-buffer))
+    (error nil)))
+
+(defun dsh-bridge-extras--latex-live-span (id)
+  "Return the (OVERLAY . PLIST) cell for live span ID, or nil.
+A span is live when its overlay still exists and its start still carries
+the same ID; a rebuilt or killed buffer leaves a stale overlay behind."
+  (let ((cell (gethash id dsh-bridge-extras--latex-registry)))
+    (when-let* ((overlay (car-safe cell))
+                (buffer (overlay-buffer overlay)))
+      (with-current-buffer buffer
+        (let ((position (overlay-start overlay)))
+          (when (and position
+                     (>= position (point-min))
+                     (< position (point-max))
+                     (equal (plist-get (get-text-property
+                                        position dsh-bridge--latex-property)
+                                       :id)
+                            id))
+            cell))))))
+
+(defun dsh-bridge-extras--latex-apply (id display)
+  "Show DISPLAY on span ID and forget it.
+Return non-nil when the span was still live.  Only the overlay's
+`display' property changes, so the buffer text, length, markers, and
+point stay put."
+  (let ((cell (dsh-bridge-extras--latex-live-span id)))
+    (if cell
+        (progn
+          (overlay-put (car cell) 'display display)
+          (remhash id dsh-bridge-extras--latex-registry)
+          t)
+      (remhash id dsh-bridge-extras--latex-registry))))
+
+(defun dsh-bridge-extras--latex-forget (id)
+  "Forget span ID, leaving its source and overlay in place.
+Return nil, so a caller can use the result as a failure value."
+  (remhash id dsh-bridge-extras--latex-registry)
+  nil)
+
+(defun dsh-bridge-extras--latex-plist-at-point ()
+  "Return the LaTeX span plist at point, or nil."
+  (or (get-text-property (point) dsh-bridge--latex-property)
+      (and (> (point) (point-min))
+           (get-text-property (1- (point))
+                              dsh-bridge--latex-property))))
+
+(defun dsh-bridge-extras-latex-copy-source ()
+  "Copy the TeX source of the LaTeX span at point.
+The full delimited span is copied, including \\(...\\), \\[...\\], or a
+bare environment, so it can be pasted back into a document."
+  (interactive)
+  (let ((source (plist-get (dsh-bridge-extras--latex-plist-at-point)
+                           :source)))
+    (unless source
+      (user-error "No LaTeX source at point"))
+    (kill-new source)
+    (message "Copied LaTeX source")))
 
 (provide 'dsh-bridge-extras)
 

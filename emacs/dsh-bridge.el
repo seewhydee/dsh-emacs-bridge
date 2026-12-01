@@ -3420,21 +3420,24 @@ then the trimmed text, followed by two newlines (i.e., a blank line)."
 	     (insert dsh-bridge--view-segment-divider)))
       (let ((start (point)))
 	(insert text "\n\n")
-	;; The `dsh-bridge-view-segment' property holds the segment's
-	;; (STEP . TIME) key.  Currently, this is only used for tag
-	;; navigation (tabbing between segments).
-	(add-text-properties start (+ start (length text))
-			     (list 'dsh-bridge-view-segment
-				   (dsh-bridge--view-segment-key segment)))
-	;; The `dsh-bridge-view-link' property marks links for
-	;; navigation.  If using GFM View mode (the default), we use
-	;; link fontification faces for navigation instead.  But we
-	;; apply the property nonetheless, so that tag navigation
-	;; still works if GFM View is disabled on the fly.
-	(dolist (position (dsh-bridge--view-scan-link-tags
-			   start (+ start (length text))))
-	  (put-text-property position (1+ position)
-			     'dsh-bridge-view-link t))))))
+	(let ((end (+ start (length text))))
+	  ;; Tag LaTeX spans before the segment and link properties are
+	  ;; recorded, so link scanning can skip them.
+	  (dsh-bridge--latex-annotate start end)
+	  ;; The `dsh-bridge-view-segment' property holds the segment's
+	  ;; (STEP . TIME) key.  Currently, this is only used for tag
+	  ;; navigation (tabbing between segments).
+	  (add-text-properties start end
+			       (list 'dsh-bridge-view-segment
+				     (dsh-bridge--view-segment-key segment)))
+	  ;; The `dsh-bridge-view-link' property marks links for
+	  ;; navigation.  If using GFM View mode (the default), we use
+	  ;; link fontification faces for navigation instead.  But we
+	  ;; apply the property nonetheless, so that tag navigation
+	  ;; still works if GFM View is disabled on the fly.
+	  (dolist (position (dsh-bridge--view-scan-link-tags start end))
+	    (put-text-property position (1+ position)
+			       'dsh-bridge-view-link t)))))))
 
 (defun dsh-bridge--view-insert-thinking (activity)
   "Insert thinking ACTIVITY in the DSH-View buffer.
@@ -4474,16 +4477,29 @@ The await segment appears while a question or approval is pending."
 ;; delimiter finder with a code mask, not a Markdown parser: the web
 ;; interface accepts the occasional LaTeX false positive, and v1 does the
 ;; same instead of modelling every block construct.  Code is the one hard
-;; exclusion.  See `dsh-bridge--latex-scan' for the grammar.
+;; exclusion.  The view insert path hands each span to the optional
+;; `dsh-bridge-extras' companion, which tags it with metadata and an overlay
+;; while leaving the source text in place.  See `dsh-bridge--latex-scan' for
+;; the grammar.
 
 (defconst dsh-bridge--latex-max-chars 4000
   "Maximum SOURCE length, in characters, of a renderable equation.
-A longer equation still receives a placeholder, but its source stays
-visible instead of being sent to the renderer.")
+A longer equation is still tagged, but its source stays visible instead of
+being sent to the renderer.")
 
 (defconst dsh-bridge--latex-max-span 20000
   "Maximum distance the scanner searches for an equation's closer.
 A candidate without a closer within this many characters stays literal.")
+
+(defconst dsh-bridge--latex-property 'dsh-bridge-latex
+  "Text property marking a tagged LaTeX span in a DSH-View buffer.
+Its value is a plist owned by `dsh-bridge-extras'; the property survives
+fontification, unlike the `display', `keymap', `help-echo', and
+`mouse-face' properties that Markdown mode removes.")
+
+(defun dsh-bridge--latex-at-p (&optional position)
+  "Return non-nil when POSITION is inside a tagged LaTeX span."
+  (get-text-property (or position (point)) dsh-bridge--latex-property))
 
 (defconst dsh-bridge--latex-block-re
   (concat "\\\\begin{\\(alignat\\*?\\|flalign\\*?\\|multline\\*?\\|"
@@ -4868,6 +4884,34 @@ returned, so no equation disappears from the text."
                                 pos nil))))))))))
           (nreverse results))))))
 
+(defun dsh-bridge--latex-ensure-extras ()
+  "Load the optional LaTeX companion, returning non-nil when available."
+  (require 'dsh-bridge-extras nil t))
+
+(defun dsh-bridge--latex-annotate (start end)
+  "Tag recognized LaTeX spans between START and END for presentation.
+The scan runs over the just-inserted buffer text; the optional
+`dsh-bridge-extras' companion adds each span's metadata property and
+overlay.  The text is never edited.  Everything is best effort: when
+`dsh-bridge-view-latex' is nil, no span matches, or the companion is
+missing or fails, the segment is left unchanged."
+  (condition-case nil
+      (let ((records (and dsh-bridge-view-latex
+                          (dsh-bridge--latex-scan
+                           (buffer-substring-no-properties start end)))))
+        (when (and records (dsh-bridge--latex-ensure-extras))
+          (dsh-bridge-extras-latex-annotate start end records)))
+    (error nil)))
+
+(defun dsh-bridge--latex-reap ()
+  "Discard LaTeX span state for the current buffer, when extras is loaded.
+The companion owns the overlays and their registry; this is best effort
+so a failing cleanup cannot break a view fill."
+  (when (featurep 'dsh-bridge-extras)
+    (condition-case nil
+        (dsh-bridge-extras-latex-reap (current-buffer))
+      (error nil))))
+
 ;;; Links in reply bodies
 
 ;; A reply is Markdown, and file references are links in the form
@@ -4931,14 +4975,17 @@ point.  Ordinary reply text has no inspector fallback."
     (push-button (point)))
    ((dsh-bridge--view-property-at-line 'dsh-bridge-view-answer)
     (dsh-bridge-answer))
-   ;; Check for link at point
-   ((and (fboundp 'markdown-follow-thing-at-point)
+   ;; Check for link at point.  A tagged LaTeX span shows source or an
+   ;; image; Markdown-looking text inside it must not be followed.
+   ((and (not (dsh-bridge--latex-at-p))
+	 (fboundp 'markdown-follow-thing-at-point)
 	 (or (and (fboundp 'markdown-link-p) (markdown-link-p))
              (and (fboundp 'markdown-wiki-link-p) (markdown-wiki-link-p))
              (and (fboundp 'markdown-link-at-pos)
                   (nth 3 (markdown-link-at-pos (point))))))
     (markdown-follow-thing-at-point nil))
-   ((and (fboundp 'markdown-table-at-point-p)
+   ((and (not (dsh-bridge--latex-at-p))
+	 (fboundp 'markdown-table-at-point-p)
 	 (markdown-table-at-point-p)
 	 (fboundp 'markdown-enter-key))
     (markdown-enter-key))
@@ -5027,7 +5074,8 @@ using `dsh-bridge--view-link-tag-re'."
 			       (seq-some (lambda (group)
 					   (match-beginning group))
 					 '(1 2 3 4 5 6))))
-		    (push position positions)))))
+		    (unless (dsh-bridge--latex-at-p position)
+		      (push position positions))))))
 	    (goto-char (min end (1+ line-end)))))))
     (nreverse positions)))
 
@@ -5060,6 +5108,7 @@ are skipped."
 			     (car run) (cdr run))))
 	    (if (and candidate
 		     (> candidate position)
+		     (not (dsh-bridge--latex-at-p candidate))
 		     (get-text-property candidate 'dsh-bridge-view-segment))
 		(setq tag candidate)
 	      (setq pos (cdr run))))
@@ -5083,6 +5132,7 @@ are skipped."
 			       (car run) (cdr run))))
 	      (if (and candidate
 		       (< candidate position)
+		       (not (dsh-bridge--latex-at-p candidate))
 		       (get-text-property candidate 'dsh-bridge-view-segment))
 		  (setq tag candidate)
 		(setq pos (car run))))
@@ -5278,6 +5328,10 @@ compose a reply (prompt) for the session, etc.
 (declare-function markdown-table-at-point-p "markdown-mode")
 (declare-function dsh-bridge-extras-inspect-item "dsh-bridge-extras")
 (declare-function dsh-bridge-extras-session "dsh-bridge-extras")
+(declare-function dsh-bridge-extras-latex-annotate
+                  "dsh-bridge-extras" (start end records))
+(declare-function dsh-bridge-extras-latex-reap
+                  "dsh-bridge-extras" (buffer))
 
 ;; These are named only in the branch that required markdown-mode, so declare
 ;; them for the byte-compiler.
@@ -6120,6 +6174,9 @@ a full re-render instead; the same point rule then applies."
 	     (saved-point (point))
 	     (window-points (and splice (dsh-bridge--view-window-points))))
 	(let ((inhibit-read-only t))
+	  ;; A full re-render may show a different turn; drop any span
+	  ;; overlays and IDs belonging to the old content.
+	  (dsh-bridge--latex-reap)
 	  (erase-buffer)
 	  (if (null turn)
 	      (setq-local dsh-bridge--view-provenance nil)
@@ -6195,6 +6252,7 @@ line to a query message)."
        (dsh-bridge--view-waiting
 	;; No content yet: refresh the placeholder/note line in place.
 	(let ((inhibit-read-only t))
+	  (dsh-bridge--latex-reap)
 	  (erase-buffer)
 	  (dsh-bridge--view-insert-suffix 'new session-id)
 	  (goto-char (point-min)))

@@ -140,7 +140,7 @@ workspace review (`workspaceChanges`) remains a
 possible separate review UI because its recorders are live-only and cannot be
 replayed cold; it is not part of the item inspector.
 
-## Inline LaTeX in DSH-View (Phase 1 complete)
+## Inline LaTeX in DSH-View (Phases 1–2 complete)
 
 DSH replies containing LaTeX should render as images in DSH-View without
 breaking the view's incremental fill, provenance checks, or Markdown
@@ -174,10 +174,22 @@ and are rejected to source. Per-item `TeX` and document construction isolates
 macro definitions; `\tag`, `merror`, non-ASCII `\text`, and the clean-directory
 fixtures were all exercised.
 
-The Phase 1 baseline scanner and defcustoms are in place. The remaining design
-is unchanged: an atomic source-visible placeholder transform in
-`dsh-bridge-extras`, a bearer-authenticated host render route backed by a
-lazily created worker, and property-only image completion. Phase 2 is next.
+The Phase 1 baseline scanner and defcustoms are in place. Phase 2 adds the
+source-visible span annotator in `dsh-bridge-extras`: DSH-View lazily requires
+the companion at the first equation, then leaves the reply text untouched and
+tags each scanned span with a `dsh-bridge-latex` property (ID, TeX, source,
+display flag, renderability) and one overlay carrying the tooltip, mouse face,
+and `C-c C-w` copy-source key. Pending and failed math shows its source, region
+copy and search still see it, and completion later sets only the overlay's
+`display`. The overlay is deliberate: `gfm-view-mode`'s font-lock treats
+`display`, `keymap`, `help-echo`, and `mouse-face` as managed text properties
+and strips them on refontification, so a text-property image would vanish;
+overlays survive. A full re-render or buffer kill reaps the buffer's overlays
+and registry entries, and source-only spans (`\tag`, over-cap) are never
+registered. The earlier U+FFFC replacement was dropped for this reason and
+because it lost equations from copies and raw Markdown. The remaining design
+is unchanged: a bearer-authenticated host render route backed by a lazily
+created worker, then overlay image completion. Phase 3 is next.
 
 ## Why not ACP
 

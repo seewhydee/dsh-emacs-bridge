@@ -761,6 +761,372 @@ translated ordinal.  Later refreshes keep using the committed identity."
         (should (= (line-number-at-pos) 1)))
       (kill-buffer view))))
 
+;;; LaTeX spans in DSH-View
+
+(defun dsh-bridge-extras-tests--latex-fill (text)
+  "Replace the current buffer with TEXT as one DSH-View reply segment."
+  (let ((inhibit-read-only t))
+    (erase-buffer))
+  (dsh-bridge-view-mode)
+  (let ((inhibit-read-only t))
+    (dsh-bridge--view-insert-segment
+     (list (cons 'text text) (cons 'time 1000) (cons 'step 1)))))
+
+(defun dsh-bridge-extras-tests--latex-spans ()
+  "Return (BEG END OVERLAY PLIST) for each LaTeX span in the buffer."
+  (let (result)
+    (save-excursion
+      (goto-char (point-min))
+      (while (< (point) (point-max))
+        (let ((plist (get-text-property (point) 'dsh-bridge-latex)))
+          (if (null plist)
+              (goto-char (or (next-single-property-change
+                              (point) 'dsh-bridge-latex)
+                             (point-max)))
+            (let ((end (or (next-single-property-change
+                            (point) 'dsh-bridge-latex)
+                           (point-max))))
+              (push (list (point) end (car (overlays-at (point))) plist)
+                    result)
+              (goto-char end))))))
+    (nreverse result)))
+
+(ert-deftest dsh-bridge-extras-latex-source-kept ()
+  "Annotation leaves the source text and its delimiters in the buffer."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "before \\(x\\) after")
+    (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                   "before \\(x\\) after\n\n"))
+    (should (equal (substring-no-properties
+                    (filter-buffer-substring (point-min) (point-max)))
+                   "before \\(x\\) after\n\n"))
+    (let* ((spans (dsh-bridge-extras-tests--latex-spans))
+           (span (car spans))
+           (beg (nth 0 span))
+           (end (nth 1 span))
+           (overlay (nth 2 span))
+           (plist (nth 3 span)))
+      (should (= (length spans) 1))
+      (should (equal (buffer-substring-no-properties beg end) "\\(x\\)"))
+      (should (equal (plist-get plist :source) "\\(x\\)"))
+      (should (equal (plist-get plist :tex) "x"))
+      (should (plist-get plist :renderable))
+      (should-not (plist-get plist :display))
+      (should (overlayp overlay))
+      (should (= (overlay-start overlay) beg))
+      (should (= (overlay-end overlay) end))
+      (should (equal (overlay-get overlay 'help-echo) "\\(x\\)"))
+      (should (eq (overlay-get overlay 'mouse-face) 'highlight))
+      (should (eq (overlay-get overlay 'keymap)
+                  dsh-bridge-extras--latex-keymap))
+      (should-not (overlay-get overlay 'display))
+      ;; The segment property still covers the whole inserted source.
+      (should (equal (get-text-property beg 'dsh-bridge-view-segment)
+                     '(1 . 1000)))
+      (should (= (next-single-property-change
+                  (point-min) 'dsh-bridge-view-segment)
+                 (- (point-max) 2)))
+      ;; Annotation preserves the insertion point and does not edit text.
+      (should (eobp)))))
+
+(ert-deftest dsh-bridge-extras-latex-survives-markdown-unfontification ()
+  "Metadata and overlay survive Markdown's managed-property removal.
+Markdown mode lists display, keymap, help-echo, and mouse-face as
+`font-lock-extra-managed-props' and removes them on refontification."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "before \\(x\\) after")
+    (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
+           (beg (nth 0 span))
+           (overlay (nth 2 span))
+           (plist (nth 3 span)))
+      (overlay-put overlay 'display "IMAGE")
+      (let ((font-lock-extra-managed-props
+             '(composition display invisible rear-nonsticky
+                           keymap help-echo mouse-face)))
+        (font-lock-default-unfontify-region (point-min) (point-max)))
+      (should (equal (get-text-property beg 'dsh-bridge-latex) plist))
+      (should (equal (overlay-get overlay 'display) "IMAGE"))
+      (should (equal (overlay-get overlay 'help-echo) "\\(x\\)"))
+      (should (eq (overlay-get overlay 'keymap)
+                  dsh-bridge-extras--latex-keymap))
+      (should (equal (buffer-substring-no-properties (point-min)
+                                                     (point-max))
+                     "before \\(x\\) after\n\n")))))
+
+(ert-deftest dsh-bridge-extras-latex-display-and-link-skip ()
+  "Display math is tagged; links inside math are not navigable tags."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "\\[x\\]\nsee [a](http://x)")
+    (let ((spans (dsh-bridge-extras-tests--latex-spans)))
+      (should (= (length spans) 1))
+      (should (plist-get (nth 3 (car spans)) :display))
+      (let ((link (string-match "a](http" (buffer-string))))
+        (should link)
+        (should (get-text-property (+ (point-min) link)
+                                   'dsh-bridge-view-link)))))
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill
+     "A \\([a](b)\\) and [link](http://x).")
+    (let ((label (string-match "a](b" (buffer-string)))
+          (real (string-match "link](" (buffer-string))))
+      (should label)
+      (should real)
+      (should (dsh-bridge--latex-at-p (+ (point-min) label)))
+      (should-not (get-text-property (+ (point-min) label)
+                                     'dsh-bridge-view-link))
+      (should (get-text-property (+ (point-min) real)
+                                 'dsh-bridge-view-link))))
+  ;; GFM face navigation skips a link face inside a tagged span.
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "A \\([a](b)\\) and end.")
+    (let ((label (string-match "a](b" (buffer-string))))
+      (let ((inhibit-read-only t))
+        (put-text-property (+ (point-min) label)
+                           (1+ (+ (point-min) label))
+                           'face 'markdown-link-face))
+      (should-not (dsh-bridge--view-next-gfm-link-tag (point-min))))))
+
+(ert-deftest dsh-bridge-extras-latex-multiple-and-source-only ()
+  "Each span is tagged separately, including source-only equations."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill
+     "\\(a\\) and \\(b \\tag{1}\\) and \\(c\\)")
+    (let ((spans (dsh-bridge-extras-tests--latex-spans)))
+      (should (= (length spans) 3))
+      (should (equal (mapcar (lambda (span) (plist-get (nth 3 span) :tex))
+                             spans)
+                     '("a" "b \\tag{1}" "c")))
+      (should (equal (mapcar (lambda (span)
+                               (plist-get (nth 3 span) :renderable))
+                             spans)
+                     '(t nil t)))
+      (let ((ids (mapcar (lambda (span) (plist-get (nth 3 span) :id))
+                         spans)))
+        (should (= (length (delete-dups (copy-sequence ids))) 3)))
+      ;; Source-only spans are never requested, so they are not registered.
+      (should (gethash (plist-get (nth 3 (nth 0 spans)) :id)
+                       dsh-bridge-extras--latex-registry))
+      (should-not (gethash (plist-get (nth 3 (nth 1 spans)) :id)
+                           dsh-bridge-extras--latex-registry))
+      (should (gethash (plist-get (nth 3 (nth 2 spans)) :id)
+                       dsh-bridge-extras--latex-registry))))
+  ;; A source over the render cap is tagged but stays visible.
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill
+     (concat "\\(" (make-string 4001 ?x) "\\)"))
+    (let ((spans (dsh-bridge-extras-tests--latex-spans)))
+      (should (= (length spans) 1))
+      (should-not (plist-get (nth 3 (car spans)) :renderable))
+      (should-not (gethash (plist-get (nth 3 (car spans)) :id)
+                           dsh-bridge-extras--latex-registry)))))
+
+(ert-deftest dsh-bridge-extras-latex-gfm-prose-intact ()
+  "Prose around a span keeps its text under GFM fontification."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill
+     "**bold** text with \\(x\\) and `code`.")
+    (when (derived-mode-p 'gfm-view-mode)
+      (font-lock-ensure))
+    (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                   "**bold** text with \\(x\\) and `code`.\n\n"))
+    (should (= (length (dsh-bridge-extras-tests--latex-spans)) 1))))
+
+(ert-deftest dsh-bridge-extras-latex-copy-source ()
+  "The copy command yields the full delimited span at point."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "see \\(x+1\\) here")
+    (goto-char (nth 0 (car (dsh-bridge-extras-tests--latex-spans))))
+    (should (eq (key-binding (kbd "C-c C-w"))
+                #'dsh-bridge-extras-latex-copy-source))
+    (dsh-bridge-extras-latex-copy-source)
+    (should (equal (current-kill 0) "\\(x+1\\)"))
+    ;; Point anywhere inside the span copies it too.
+    (forward-char 1)
+    (dsh-bridge-extras-latex-copy-source)
+    (should (equal (current-kill 0) "\\(x+1\\)")))
+  (with-temp-buffer
+    (insert "plain text")
+    (goto-char (point-min))
+    (should-error (dsh-bridge-extras-latex-copy-source) :type 'user-error)))
+
+(ert-deftest dsh-bridge-extras-latex-apply-is-overlay-only ()
+  "Completing a span changes only the overlay's display property."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "before \\(x\\) after")
+    (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
+           (beg (nth 0 span))
+           (end (nth 1 span))
+           (overlay (nth 2 span))
+           (id (plist-get (nth 3 span) :id))
+           (text (buffer-string))
+           (marker (copy-marker (1+ beg)))
+           (tail (1- (point-max))))
+      (goto-char tail)
+      (should (dsh-bridge-extras--latex-apply id "IMG"))
+      (should (equal (buffer-string) text))
+      (should (= (overlay-start overlay) beg))
+      (should (= (overlay-end overlay) end))
+      (should (equal (overlay-get overlay 'display) "IMG"))
+      (should (equal (overlay-get overlay 'help-echo) "\\(x\\)"))
+      (should (= (marker-position marker) (1+ beg)))
+      (should (= (point) tail))
+      (should-not (gethash id dsh-bridge-extras--latex-registry))
+      ;; A completed span is not applied twice.
+      (should-not (dsh-bridge-extras--latex-apply id "AGAIN"))
+      (should (equal (overlay-get overlay 'display) "IMG")))))
+
+(ert-deftest dsh-bridge-extras-latex-apply-drops-stale-spans ()
+  "A rebuilt or killed buffer never receives a stale render."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+    (let ((id (plist-get (nth 3 (car (dsh-bridge-extras-tests--latex-spans)))
+                         :id)))
+      (let ((inhibit-read-only t))
+        (erase-buffer))
+      (should-not (dsh-bridge-extras--latex-apply id "IMG"))))
+  (let* ((buffer (generate-new-buffer " *latex stale*"))
+         (id (with-current-buffer buffer
+               (dsh-bridge-extras-tests--latex-fill "\\(y\\)")
+               (plist-get
+                (nth 3 (car (dsh-bridge-extras-tests--latex-spans))) :id))))
+    (kill-buffer buffer)
+    (should-not (dsh-bridge-extras--latex-apply id "IMG"))))
+
+(ert-deftest dsh-bridge-extras-latex-forget-leaves-source ()
+  "Forgetting a failed span leaves its source and overlay in place."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+    (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
+           (beg (nth 0 span))
+           (overlay (nth 2 span))
+           (id (plist-get (nth 3 span) :id)))
+      (should-not (dsh-bridge-extras--latex-forget id))
+      (should (overlayp overlay))
+      (should-not (overlay-get overlay 'display))
+      (should (equal (buffer-substring-no-properties beg (1+ beg)) "\\"))
+      (should-not (gethash id dsh-bridge-extras--latex-registry))
+      (should-not (dsh-bridge-extras--latex-apply id "IMG")))))
+
+(defun dsh-bridge-extras-tests--latex-turn (turn text)
+  "A completed turn record for TURN containing one TEXT segment."
+  (list (cons 'turn turn)
+        (cons 'startedAt (* 1000 turn))
+        (cons 'segments
+              (list (list (cons 'text text)
+                          (cons 'time (* 1000 turn))
+                          (cons 'step 1))))
+        (cons 'endedAt (* 1000 turn))
+        (cons 'reason "completed")))
+
+(ert-deftest dsh-bridge-extras-latex-reap-clears-state ()
+  "Reaping deletes span overlays and their registry entries."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+    (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
+           (id (plist-get (nth 3 span) :id))
+           (overlay (nth 2 span)))
+      (should (gethash id dsh-bridge-extras--latex-registry))
+      (dsh-bridge-extras-latex-reap (current-buffer))
+      (should-not (overlay-buffer overlay))
+      (should-not (gethash id dsh-bridge-extras--latex-registry))
+      (should (equal (buffer-string) "\\(x\\)\n\n")))))
+
+(ert-deftest dsh-bridge-extras-latex-reap-on-kill ()
+  "Killing a view buffer drops its span overlays and registry entries."
+  (let* ((buffer (generate-new-buffer " *latex kill*"))
+         (span (with-current-buffer buffer
+                 (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+                 (car (dsh-bridge-extras-tests--latex-spans))))
+         (id (plist-get (nth 3 span) :id))
+         (overlay (nth 2 span)))
+    (should (gethash id dsh-bridge-extras--latex-registry))
+    (kill-buffer buffer)
+    (should-not (overlay-buffer overlay))
+    (should-not (gethash id dsh-bridge-extras--latex-registry))))
+
+(ert-deftest dsh-bridge-extras-latex-reap-on-turn-change ()
+  "Showing a different turn reaps the replaced turn's spans."
+  (with-temp-buffer
+    (dsh-bridge-view-mode)
+    (dsh-bridge--view-fill
+     "s1" (dsh-bridge-extras-tests--latex-turn 1 "old \\(x\\)") nil t)
+    (let* ((old-span (car (dsh-bridge-extras-tests--latex-spans)))
+           (old-id (plist-get (nth 3 old-span) :id))
+           (old-overlay (nth 2 old-span)))
+      (should (gethash old-id dsh-bridge-extras--latex-registry))
+      (dsh-bridge--view-fill
+       "s1" (dsh-bridge-extras-tests--latex-turn 2 "new \\(y\\)") nil t)
+      (should-not (overlay-buffer old-overlay))
+      (should-not (gethash old-id dsh-bridge-extras--latex-registry))
+      (let ((spans (dsh-bridge-extras-tests--latex-spans)))
+        (should (= (length spans) 1))
+        (should (equal (plist-get (nth 3 (car spans)) :tex) "y"))))))
+
+(ert-deftest dsh-bridge-extras-latex-rebuild-allocates-fresh-ids ()
+  "Refilling a segment gives its equations new IDs and overlays."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+    (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
+           (first (plist-get (nth 3 span) :id))
+           (first-overlay (nth 2 span)))
+      (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+      (let ((second (plist-get
+                     (nth 3 (car (dsh-bridge-extras-tests--latex-spans)))
+                     :id)))
+        (should (> second first))
+        (should-not (overlay-buffer first-overlay))
+        (should-not (dsh-bridge-extras--latex-apply first "OLD"))))))
+
+(ert-deftest dsh-bridge-extras-latex-annotate-cleans-a-new-overlay ()
+  "An error after overlay creation still deletes that overlay."
+  (let ((before (hash-table-count dsh-bridge-extras--latex-registry)))
+    (with-temp-buffer
+      (insert "abcdefgh")
+      (cl-letf (((symbol-function 'put-text-property)
+                 (lambda (&rest _) (error "boom"))))
+        (should-error
+         (dsh-bridge-extras-latex-annotate
+          1 9 (list (list 2 4 nil "x" t)))))
+      (should-not (overlays-in (point-min) (point-max)))
+      (should-not (text-properties-at 3))
+      (should (= (hash-table-count dsh-bridge-extras--latex-registry)
+                 before)))))
+
+(ert-deftest dsh-bridge-extras-latex-annotate-rejects-bad-records ()
+  "A bad record changes neither text nor presentation."
+  (with-temp-buffer
+    (insert "abcdefgh")
+    (should-error
+     (dsh-bridge-extras-latex-annotate
+      1 9 (list (list 0 3 nil "ok" t) (list 4 100 nil "bad" t)))
+     :type 'dsh-bridge-extras-latex-error)
+    (should (equal (buffer-string) "abcdefgh"))
+    (should-not (text-properties-at 1))
+    (should-not (overlays-at 1))))
+
+(ert-deftest dsh-bridge-extras-latex-missing-companion-leaves-source ()
+  "The baseline leaves the segment untagged when the companion is unavailable."
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'dsh-bridge--latex-ensure-extras)
+               (lambda () nil)))
+      (dsh-bridge-extras-tests--latex-fill "\\(x\\)"))
+    (should (equal (buffer-string) "\\(x\\)\n\n"))
+    (should-not (dsh-bridge-extras-tests--latex-spans)))
+  ;; A load error is caught the same way.
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'dsh-bridge--latex-ensure-extras)
+               (lambda () (signal 'file-missing '("dsh-bridge-extras")))))
+      (dsh-bridge-extras-tests--latex-fill "\\(x\\)"))
+    (should (equal (buffer-string) "\\(x\\)\n\n"))))
+
+(ert-deftest dsh-bridge-extras-latex-disabled-keeps-source ()
+  "With the option off, no span is tagged."
+  (let ((dsh-bridge-view-latex nil))
+    (with-temp-buffer
+      (dsh-bridge-extras-tests--latex-fill "$$x$$")
+      (should (equal (buffer-string) "$$x$$\n\n"))
+      (should-not (dsh-bridge-extras-tests--latex-spans)))))
+
 (provide 'dsh-bridge-extras-tests)
 
 ;;; dsh-bridge-extras-tests.el ends here
