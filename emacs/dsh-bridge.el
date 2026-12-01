@@ -147,6 +147,42 @@ after reloading the `dsh-bridge' library."
   :type 'boolean
   :group 'dsh-bridge)
 
+(defcustom dsh-bridge-view-latex t
+  "Whether DSH-View renders LaTeX equations as images.
+If non-nil, reply text is scanned for the equation forms listed in
+`dsh-bridge-view-latex-delimiters', and each recognized equation shows
+a rendered image.  The renderer is provided by the optional
+`dsh-bridge-extras' companion, which is loaded on first use; if it is
+unavailable, reply text is shown unchanged.  If nil, reply text is
+never scanned for equations."
+  :type 'boolean
+  :group 'dsh-bridge)
+
+(defcustom dsh-bridge-view-latex-delimiters
+  '(inline-paren display-bracket display-dollar display-environment)
+  "Equation delimiters recognized in DSH-View reply text.
+The value is a list of these symbols:
+
+- `inline-paren': \\(...\\)
+- `display-bracket': \\[...\\]
+- `display-dollar': $$...$$
+- `display-environment': the bare display environments `equation',
+  `align', `gather', `multline', `eqnarray', `flalign', and `alignat',
+  including their starred forms
+- `inline-dollar': $...$, an opt-in form that applies heuristics for
+  currency and other ordinary dollar signs
+
+The display forms must begin at the start of a line, after at most
+three spaces, and end at the end of a line (trailing spaces are
+allowed).  `displaymath' is not recognized because the renderer rejects
+it."
+  :type '(set (const :tag "Inline parentheses" inline-paren)
+              (const :tag "Display brackets" display-bracket)
+              (const :tag "Display dollars" display-dollar)
+              (const :tag "Display environments" display-environment)
+              (const :tag "Inline dollars" inline-dollar))
+  :group 'dsh-bridge)
+
 (defcustom dsh-bridge-receive-pop t
   "If non-nil, \"Send to Emacs\" from DSH pops to the buffer.
 When the user clicks a \"Send to Emacs\" button in DSH, the specified
@@ -4430,6 +4466,407 @@ The await segment appears while a question or approval is pending."
 		   (list time nil)
 		   (list await nil))
 	     (and width (max 1 (- width (string-width prefix))))))))
+
+;;; LaTeX in reply bodies
+
+;; The scanner below finds equations in a committed reply segment before
+;; the segment is inserted into a DSH-View buffer.  It is deliberately a
+;; delimiter finder with a code mask, not a Markdown parser: the web
+;; interface accepts the occasional LaTeX false positive, and v1 does the
+;; same instead of modelling every block construct.  Code is the one hard
+;; exclusion.  See `dsh-bridge--latex-scan' for the grammar.
+
+(defconst dsh-bridge--latex-max-chars 4000
+  "Maximum SOURCE length, in characters, of a renderable equation.
+A longer equation still receives a placeholder, but its source stays
+visible instead of being sent to the renderer.")
+
+(defconst dsh-bridge--latex-max-span 20000
+  "Maximum distance the scanner searches for an equation's closer.
+A candidate without a closer within this many characters stays literal.")
+
+(defconst dsh-bridge--latex-block-re
+  (concat "\\\\begin{\\(alignat\\*?\\|flalign\\*?\\|multline\\*?\\|"
+          "eqnarray\\*?\\|equation\\*?\\|gather\\*?\\|align\\*?\\)\\}")
+  "Regexp matching the opener of a supported bare display environment.
+Group 1 is the environment name, including a trailing star when present.")
+
+(defconst dsh-bridge--latex-tag-re
+  "\\\\tag\\(?:\\'\\|[^[:alpha:]]\\)"
+  "Regexp matching a TeX \\tag control sequence in an equation source.")
+
+(defconst dsh-bridge--latex-fence-open-re
+  "\\`[ ]\\{0,3\\}\\(`\\{3,\\}\\|~\\{3,\\}\\)"
+  "Regexp matching a fenced code opener, capturing its fence run.")
+
+(defconst dsh-bridge--latex-fence-close-re
+  "\\`[ ]\\{0,3\\}\\(`\\{3,\\}\\|~\\{3,\\}\\)[ \t]*\\'"
+  "Regexp matching a fenced code closer, capturing its fence run.")
+
+(defun dsh-bridge--latex-styles ()
+  "Return the enabled LaTeX delimiter styles, or nil."
+  (let ((value dsh-bridge-view-latex-delimiters))
+    (and (listp value)
+         (seq-filter (lambda (style) (memq style value))
+                     '(inline-paren display-bracket display-dollar
+                       display-environment inline-dollar)))))
+
+(defun dsh-bridge--latex-has-opener-p (text styles)
+  "Return non-nil when TEXT contains an opening delimiter for STYLES."
+  (or (and (memq 'inline-dollar styles) (string-search "$" text))
+      (and (memq 'display-dollar styles) (string-search "$$" text))
+      (and (memq 'inline-paren styles) (string-search "\\(" text))
+      (and (memq 'display-bracket styles) (string-search "\\[" text))
+      (and (memq 'display-environment styles) (string-search "\\begin{" text))))
+
+(defun dsh-bridge--latex-escaped-p (text pos)
+  "Return non-nil if the character at POS in TEXT is backslash-escaped.
+A character is escaped when an odd number of consecutive backslashes
+immediately precede it."
+  (let ((count 0)
+        (index (1- pos)))
+    (while (and (>= index 0) (eq (aref text index) ?\\))
+      (setq count (1+ count)
+            index (1- index)))
+    (= (mod count 2) 1)))
+
+(defun dsh-bridge--latex-lines (text)
+  "Classify TEXT into a vector of [START END CODE] line records.
+CODE covers fenced and indented code; an unclosed fence consumes the
+rest of the segment.  Fences inside containers are not recognized."
+  (let ((pos 0)
+        (length (length text))
+        (fence nil)
+        lines)
+    (while (< pos length)
+      (let* ((newline (string-search "\n" text pos))
+             (end (or newline length))
+             (line (substring text pos end))
+             (code nil))
+        (cond
+         (fence
+          (setq code t)
+          (when (string-match dsh-bridge--latex-fence-close-re line)
+            (let ((char (aref line (match-beginning 1)))
+                  (run (- (match-end 1) (match-beginning 1))))
+              (when (and (eq char (car fence))
+                         (>= run (cdr fence)))
+                (setq fence nil)))))
+         ((string-match dsh-bridge--latex-fence-open-re line)
+          (setq code t
+                fence (cons (aref line (match-beginning 1))
+                            (- (match-end 1) (match-beginning 1)))))
+         ((string-match-p "\\`\\(?:    \\|\t\\)" line)
+          (setq code t)))
+        (push (vector pos end code) lines)
+        (setq pos (if newline (1+ newline) length))))
+    (vconcat (nreverse lines))))
+
+(defun dsh-bridge--latex-line-index (lines from pos)
+  "Return the index at or after FROM of the line containing POS."
+  (let ((index from)
+        (count (length lines)))
+    (while (and (< index count)
+                (< (aref (aref lines index) 1) pos))
+      (setq index (1+ index)))
+    index))
+
+(defun dsh-bridge--latex-code-crossed-p (lines from to-pos)
+  "Return non-nil if a line after FROM, through the one at TO-POS, is code."
+  (let ((index (1+ from))
+        (count (length lines))
+        (hit nil))
+    (while (and (not hit)
+                (< index count)
+                (<= (aref (aref lines index) 0) to-pos))
+      (when (aref (aref lines index) 2)
+        (setq hit t))
+      (setq index (1+ index)))
+    hit))
+
+(defun dsh-bridge--latex-find-unescaped (text marker from limit)
+  "Return the first unescaped MARKER in TEXT before LIMIT."
+  (let ((pos from)
+        found)
+    (while (and (not found)
+                (setq pos (string-search marker text pos))
+                (< pos limit))
+      (if (dsh-bridge--latex-escaped-p text pos)
+          (setq pos (1+ pos))
+        (setq found pos)))
+    found))
+
+(defun dsh-bridge--latex-code-span-end (text pos limit)
+  "Return the end of the backtick span starting at POS.
+A span closes at a later run of the same length before LIMIT.  When no
+closer is found, return the end of the opening run, leaving the rest of
+the line available for scanning.  Multi-line spans are not tracked."
+  (let ((end pos)
+        (run 0))
+    (while (and (< end limit) (eq (aref text end) ?`))
+      (setq end (1+ end)
+            run (1+ run)))
+    (let ((search-from end)
+          close
+          found)
+      (while (and (not found)
+                  (setq close (string-search "`" text search-from))
+                  (< close limit))
+        (setq search-from close)
+        (while (and (< search-from limit)
+                    (eq (aref text search-from) ?`))
+          (setq search-from (1+ search-from)))
+        (when (= (- search-from close) run)
+          (setq found search-from)))
+      (or found end))))
+
+(defun dsh-bridge--latex-record (beg end display source)
+  "Return a scanner record, or nil for a blank SOURCE."
+  (let ((source (string-trim source)))
+    (unless (string-blank-p source)
+      (let ((renderable (and (not (let ((case-fold-search nil))
+                                    (string-match-p
+                                     dsh-bridge--latex-tag-re source)))
+                             (<= (length source)
+                                 dsh-bridge--latex-max-chars))))
+        (list beg end display source renderable)))))
+
+(defun dsh-bridge--latex-display (text lines index styles)
+  "Try a display equation at the start of line INDEX.
+Return a record, nil when no display opener is present, or `failed'
+when an opener is present but the form is not valid."
+  (let* ((line (aref lines index))
+         (start (aref line 0))
+         (end (aref line 1))
+         (pos start)
+         (spaces 0))
+    (while (and (< pos end) (eq (aref text pos) ?\s) (< spaces 3))
+      (setq pos (1+ pos)
+            spaces (1+ spaces)))
+    (cond
+     ((and (memq 'display-dollar styles)
+           (< (1+ pos) (length text))
+           (eq (aref text pos) ?\$)
+           (eq (aref text (1+ pos)) ?\$)
+           (or (>= (+ pos 2) (length text))
+               (not (eq (aref text (+ pos 2)) ?\$)))
+           (not (dsh-bridge--latex-escaped-p text pos)))
+      (dsh-bridge--latex-display-delimited
+       text lines index pos (+ pos 2) "$$"))
+     ((and (memq 'display-bracket styles)
+           (< (1+ pos) (length text))
+           (eq (aref text pos) ?\\)
+           (eq (aref text (1+ pos)) ?\[)
+           (not (dsh-bridge--latex-escaped-p text pos)))
+      (dsh-bridge--latex-display-delimited
+       text lines index pos (+ pos 2) "\\]"))
+     ((and (memq 'display-environment styles)
+           (let ((case-fold-search nil))
+             (string-match dsh-bridge--latex-block-re text pos))
+           (= (match-beginning 0) pos)
+           (not (dsh-bridge--latex-escaped-p text pos)))
+      (dsh-bridge--latex-display-environment
+       text lines index pos (match-string 1 text)))
+     (t nil))))
+
+(defun dsh-bridge--latex-display-delimited
+    (text lines index beg content-start close)
+  "Match a display form delimited by CLOSE, opened at BEG.
+The first unescaped closer must end its line, and no code line may lie
+between the opener and the closer."
+  (let* ((limit (min (length text)
+                     (+ beg dsh-bridge--latex-max-span)))
+         (candidate (dsh-bridge--latex-find-unescaped
+                     text close content-start limit)))
+    (cond
+     ((null candidate) 'failed)
+     ((string-blank-p (substring text content-start candidate)) 'failed)
+     ((not (string-blank-p
+            (substring text (+ candidate (length close))
+                       (or (string-search "\n" text candidate)
+                           (length text)))))
+      'failed)
+     ((dsh-bridge--latex-code-crossed-p lines index candidate) 'failed)
+     (t
+      (dsh-bridge--latex-record
+       beg (+ candidate (length close)) t
+       (substring text content-start candidate))))))
+
+(defun dsh-bridge--latex-display-environment
+    (text lines index beg name)
+  "Match a bare display environment NAME opened at BEG on line INDEX.
+The first `\\end{name}' at line end closes it; nesting is not counted."
+  (let* ((open (concat "\\begin{" name "}"))
+         (close (concat "\\end{" name "}"))
+         (content-start (+ beg (length open)))
+         (limit (min (length text)
+                     (+ beg dsh-bridge--latex-max-span)))
+         (candidate (dsh-bridge--latex-find-unescaped
+                     text close content-start limit)))
+    (cond
+     ((null candidate) 'failed)
+     ((not (string-blank-p
+            (substring text (+ candidate (length close))
+                       (or (string-search "\n" text candidate)
+                           (length text)))))
+      'failed)
+     ((dsh-bridge--latex-code-crossed-p lines index candidate) 'failed)
+     ((string-blank-p (substring text content-start candidate)) 'failed)
+     (t
+      (dsh-bridge--latex-record
+       beg (+ candidate (length close)) t
+       (substring text beg (+ candidate (length close))))))))
+
+(defun dsh-bridge--latex-inline (text lines index pos styles)
+  "Scan line INDEX from POS for the first inline equation.
+Return a record or nil."
+  (let* ((line (aref lines index))
+         (end (aref line 1))
+         (found nil))
+    (while (and (not found) (< pos end))
+      (cond
+       ((eq (aref text pos) ?`)
+        (setq pos (dsh-bridge--latex-code-span-end text pos end)))
+       ((and (memq 'inline-paren styles)
+             (eq (aref text pos) ?\\)
+             (< (1+ pos) end)
+             (eq (aref text (1+ pos)) ?\()
+             (not (dsh-bridge--latex-escaped-p text pos)))
+        (setq found (dsh-bridge--latex-inline-paren
+                     text lines index pos))
+        (unless found
+          (setq pos (+ pos 2))))
+       ((and (memq 'inline-dollar styles)
+             (eq (aref text pos) ?\$)
+             (dsh-bridge--latex-dollar-opener-p text pos))
+        (setq found (dsh-bridge--latex-inline-dollar
+                     text lines index pos))
+        (unless found
+          (setq pos (1+ pos))))
+       (t
+        (setq pos (1+ pos)))))
+    found))
+
+(defun dsh-bridge--latex-inline-paren (text lines index start)
+  "Match an inline \\(...\\) opened at START on line INDEX."
+  (let* ((limit (min (length text)
+                     (+ start dsh-bridge--latex-max-span)))
+         (candidate (dsh-bridge--latex-find-unescaped
+                     text "\\)" (+ start 2) limit)))
+    (when candidate
+      (let ((body (substring text (+ start 2) candidate)))
+        (when (and (not (string-blank-p body))
+                   (not (string-match-p "\n[ \t]*\n" body))
+                   (not (dsh-bridge--latex-code-crossed-p
+                         lines index candidate)))
+          (dsh-bridge--latex-record
+           start (+ candidate 2) nil body))))))
+
+(defun dsh-bridge--latex-inline-dollar (text lines index start)
+  "Match an inline $...$ opened at START on line INDEX."
+  (let* ((limit (min (length text)
+                     (+ start dsh-bridge--latex-max-span)))
+         (pos (1+ start))
+         (candidate nil))
+    (while (and (not candidate)
+                (setq pos (string-search "$" text pos))
+                (< pos limit))
+      (if (dsh-bridge--latex-dollar-close-p text pos)
+          (setq candidate pos)
+        (setq pos (1+ pos))))
+    (when candidate
+      (let ((body (substring text (1+ start) candidate)))
+        (when (and (not (string-blank-p body))
+                   (not (string-match-p "\n[ \t]*\n" body))
+                   (not (dsh-bridge--latex-code-crossed-p
+                         lines index candidate)))
+          (dsh-bridge--latex-record
+           start (1+ candidate) nil body))))))
+
+(defun dsh-bridge--latex-dollar-opener-p (text pos)
+  "Return non-nil when the dollar at POS in TEXT can open inline math."
+  (let* ((length (length text))
+         (previous (and (> pos 0) (aref text (1- pos))))
+         (next (and (< (1+ pos) length) (aref text (1+ pos)))))
+    (and (not (dsh-bridge--latex-escaped-p text pos))
+         next
+         (not (eq next ?\$))
+         (not (memq next '(?\s ?\t ?\n ?\r ?\f)))
+         (not (and previous
+                   (or (eq previous ?\$)
+                       (string-match-p "[[:alnum:]]"
+                                       (char-to-string previous))))))))
+
+(defun dsh-bridge--latex-dollar-close-p (text pos)
+  "Return non-nil when the dollar at POS in TEXT can close inline math."
+  (let ((previous (and (> pos 0) (aref text (1- pos))))
+        (next (and (< (1+ pos) (length text)) (aref text (1+ pos)))))
+    (and (not (dsh-bridge--latex-escaped-p text pos))
+         (not (and previous (memq previous '(?\s ?\t ?\n ?\r ?\f))))
+         (not (and next (<= ?0 next ?9))))))
+
+(defun dsh-bridge--latex-scan (text)
+  "Scan TEXT for LaTeX equations recognized in DSH-View reply text.
+Return a list of (BEG END DISPLAY SOURCE RENDERABLE) records, or nil.
+BEG and END are 0-based offsets into TEXT with END exclusive; DISPLAY is
+non-nil for display math; SOURCE is the TeX to render; and RENDERABLE is
+nil when SOURCE must stay visible instead (it contains a \\tag control
+sequence, or the render size cap was reached).
+
+The scanner is a delimiter finder with a code mask, not a Markdown
+parser.  Fenced code, indented code, and single-line backtick spans are
+not scanned.  Inline math may cross line endings but not blank lines.
+Display math must start at a line start and end at a line end.  Math in
+blockquotes, lists, and table cells is scanned as ordinary text, as the
+web interface does.  Unclosed forms and whitespace-only bodies are not
+returned, so no equation disappears from the text."
+  (when (and dsh-bridge-view-latex
+             (stringp text)
+             (not (string-empty-p text)))
+    (let ((styles (dsh-bridge--latex-styles)))
+      (when (and styles
+                 (dsh-bridge--latex-has-opener-p text styles))
+        (let* ((lines (dsh-bridge--latex-lines text))
+               (count (length lines))
+               (results nil)
+               (index 0)
+               (pos nil))
+          (while (< index count)
+            (let* ((line (aref lines index))
+                   (start (aref line 0))
+                   (end (aref line 1)))
+              (if (aref line 2)
+                  (setq index (1+ index)
+                        pos nil)
+                (unless (and pos (>= pos start))
+                  (setq pos start))
+                (if (>= pos end)
+                    (setq index (1+ index)
+                          pos nil)
+                  (let ((display (and (= pos start)
+                                      (dsh-bridge--latex-display
+                                       text lines index styles))))
+                    (cond
+                     ((eq display 'failed)
+                      (setq pos (1+ start)))
+                     (display
+                      (push display results)
+                      (setq index
+                            (1+ (dsh-bridge--latex-line-index
+                                 lines index (nth 1 display)))
+                            pos nil))
+                     (t
+                      (let ((match (dsh-bridge--latex-inline
+                                    text lines index pos styles)))
+                        (if match
+                            (progn
+                              (push match results)
+                              (setq pos (nth 1 match)
+                                    index (dsh-bridge--latex-line-index
+                                           lines index pos)))
+                          (setq index (1+ index)
+                                pos nil))))))))))
+          (nreverse results))))))
 
 ;;; Links in reply bodies
 

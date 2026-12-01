@@ -140,6 +140,45 @@ workspace review (`workspaceChanges`) remains a
 possible separate review UI because its recorders are live-only and cannot be
 replayed cold; it is not part of the item inspector.
 
+## Inline LaTeX in DSH-View (Phase 1 complete)
+
+DSH replies containing LaTeX should render as images in DSH-View without
+breaking the view's incremental fill, provenance checks, or Markdown
+fontification. The working proposal is `math-view-plan.md` (a local plan
+file, not committed); Phase 0 selected the renderer against measured output,
+not a visual smoke test.
+
+**Selected renderer:** `mathjax-full@3.2.2` with a narrow
+`base,ams,newcommand,color` package list and explicit `*Configuration.js`
+imports; bundled with esbuild into a standalone CJS worker. The clean
+artifact is 1,658,612 bytes (574,843 gzipped), sha256
+`f5bdcd33b6343421dfadee8b1416fdd3ee0457ea61426f7d9ff9bae22f58bfd8`, and
+renders in a directory with no `node_modules` and `NODE_PATH` unset. First
+equation ~10 ms; 20 equations add ~36 ms; RSS ~77 MB. Its `mathjax-full`
+LICENSE is Apache-2.0 and present in the package.
+
+**Why not MathJax v4.** The `@mathjax/src@4.1.3` direct API works once inline
+linebreaking is disabled, but `@mathjax/mathjax-newcm-font@4.1.3` contains no
+license text and its New Computer Modern glyph data is GUST-derived while the
+package claims Apache-2.0; that is an unresolved redistribution gate for a
+GPL-3.0-or-later plugin. Covering the same math alphabets also costs 4.7 MB
+(16 dynamic ranges) or 11.7 MB (all ranges) against v3's 1.66 MB. The v4
+measurements and the exact environments it supports are recorded in the
+proposal.
+
+**Measured environment limit.** Every default display environment except
+`displaymath`/`displaymath*` produces one SVG root with a numeric `viewBox`;
+those two produce `merror` and are removed from the default list. Tagged
+equations are full-width (root `width="100%"`, no `viewBox`, nested `<svg>`)
+and are rejected to source. Per-item `TeX` and document construction isolates
+macro definitions; `\tag`, `merror`, non-ASCII `\text`, and the clean-directory
+fixtures were all exercised.
+
+The Phase 1 baseline scanner and defcustoms are in place. The remaining design
+is unchanged: an atomic source-visible placeholder transform in
+`dsh-bridge-extras`, a bearer-authenticated host render route backed by a
+lazily created worker, and property-only image completion. Phase 2 is next.
+
 ## Why not ACP
 
 This project does not use ACP because the ACP unit in DSH is a

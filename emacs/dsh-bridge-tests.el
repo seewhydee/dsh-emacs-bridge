@@ -14755,5 +14755,271 @@ meaningful within one instance."
     ;; A response from another bridge instance cannot be ordered by revision.
     (should-not (dsh-bridge--turns-record-stale-p restarted with-live))))
 
+;;; LaTeX scanning in reply bodies
+
+(defconst dsh-bridge-test--latex-styles
+  '(inline-paren display-bracket display-dollar display-environment)
+  "The default LaTeX delimiter styles used by the scanner tests.")
+
+(defun dsh-bridge-test--latex-scan (text &optional styles)
+  "Scan TEXT with `dsh-bridge-view-latex' on and STYLES enabled.
+STYLES defaults to `dsh-bridge-test--latex-styles'."
+  (let ((dsh-bridge-view-latex t)
+        (dsh-bridge-view-latex-delimiters
+         (if styles styles dsh-bridge-test--latex-styles)))
+    (dsh-bridge--latex-scan text)))
+
+(defun dsh-bridge-test--latex-sources (text &optional styles)
+  "Return the SOURCE fields of the equations found in TEXT."
+  (mapcar (lambda (record) (nth 3 record))
+          (dsh-bridge-test--latex-scan text styles)))
+
+(ert-deftest dsh-bridge-view-latex-disabled ()
+  (let ((dsh-bridge-view-latex nil))
+    (should-not (dsh-bridge--latex-scan "\\(x\\)")))
+  (should-not (dsh-bridge-test--latex-scan "\\(x\\)" '(unknown-style))))
+
+(ert-deftest dsh-bridge-view-latex-record-shape ()
+  (let* ((text "foo \\(x\\) bar")
+         (record (car (dsh-bridge-test--latex-scan text))))
+    (should (equal record '(4 9 nil "x" t)))
+    (should (equal (substring text (nth 0 record) (nth 1 record))
+                   "\\(x\\)")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "a \\(x\\) b\n$$y$$\n\\[z\\]")
+                 '("x" "y" "z"))))
+
+(ert-deftest dsh-bridge-view-latex-styles ()
+  (should (equal (dsh-bridge-test--latex-sources "\\(x\\)" '(inline-paren))
+                 '("x")))
+  (should-not (dsh-bridge-test--latex-scan "\\(x\\)" '(display-bracket)))
+  (should (equal (dsh-bridge-test--latex-sources "\\[x\\]" '(display-bracket))
+                 '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "$$x$$" '(display-dollar))
+                 '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "$x$" '(inline-dollar))
+                 '("x")))
+  (should-not (dsh-bridge-test--latex-scan "$x$"))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\begin{align}x\\end{align}" '(display-environment))
+                 '("\\begin{align}x\\end{align}")))
+  (should-not (dsh-bridge-test--latex-scan
+               "\\begin{align}x\\end{align}" '(display-bracket)))
+  ;; Unknown symbols are ignored wherever they appear in the list.
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\(x\\)" '(unknown inline-paren))
+                 '("x"))))
+
+(ert-deftest dsh-bridge-view-latex-inline ()
+  (should (equal (dsh-bridge-test--latex-sources "\\(x\\)") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "\\(\\frac{1}{5}\\)")
+                 '("\\frac{1}{5}")))
+  ;; Inline math may cross line endings but never a blank line.
+  (should (equal (dsh-bridge-test--latex-sources "\\(x\ny\nz\\)")
+                 '("x\ny\nz")))
+  (should-not (dsh-bridge-test--latex-scan "\\(x\n\ny\\)"))
+  (should-not (dsh-bridge-test--latex-scan "\\(\\)"))
+  (should-not (dsh-bridge-test--latex-scan "\\( \\)"))
+  ;; Escape parity applies to opening and closing delimiters.
+  (should-not (dsh-bridge-test--latex-scan "\\\\(x\\)"))
+  (should-not (dsh-bridge-test--latex-scan "\\(a\\\\)"))
+  (should (equal (dsh-bridge-test--latex-sources
+                  (concat (make-string 3 ?\\) "(x\\)"))
+                 '("x"))))
+
+(ert-deftest dsh-bridge-view-latex-display ()
+  (should (equal (dsh-bridge-test--latex-sources "\\[x\\]") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "  \\[x\\]") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "   $$x$$") '("x")))
+  (should-not (dsh-bridge-test--latex-scan "    \\[x\\]"))
+  (should-not (dsh-bridge-test--latex-scan "x \\[y\\]"))
+  (should-not (dsh-bridge-test--latex-scan "\\[x\\] trailing"))
+  (should (equal (dsh-bridge-test--latex-sources "\\[x\\]  ") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "\\[x\n\ny\\]")
+                 '("x\n\ny")))
+  (should-not (dsh-bridge-test--latex-scan "\\[x\\] \\[y\\]"))
+  (should-not (dsh-bridge-test--latex-scan "$$$x$$$"))
+  (should-not (dsh-bridge-test--latex-scan "$$x$$ trailing"))
+  (should-not (dsh-bridge-test--latex-scan "$$x$$ $$y$$"))
+  (should-not (dsh-bridge-test--latex-scan "$$x"))
+  (should-not (dsh-bridge-test--latex-scan "$$\n$$"))
+  (should (equal (dsh-bridge-test--latex-sources "$$100\\$$$")
+                 '("100\\$")))
+  (should (equal (dsh-bridge-test--latex-sources "\\[x \\\\] y\\]")
+                 '("x \\\\] y"))))
+
+(ert-deftest dsh-bridge-view-latex-skips-code ()
+  (dolist (text '("```\n\\(x\\)\n```"
+                  "```tex\n\\(x\\)\n```"
+                  "~~~\n\\(x\\)\n~~~"
+                  "````\n\\(x\\)\n```"
+                  "    \\(x\\)"
+                  "\t\\(x\\)"
+                  "`\\(x\\)`"
+                  "`` \\(x\\) ``"))
+    (should-not (dsh-bridge-test--latex-scan text)))
+  ;; An unclosed fence consumes the rest of the segment.
+  (should-not (dsh-bridge-test--latex-scan "```\n\\(x\\)"))
+  ;; A closed fence ends the code region.
+  (should (equal (dsh-bridge-test--latex-sources
+                  "```\nno math\n```\n\\(x\\)")
+                 '("x")))
+  ;; An unclosed backtick run is literal; math after it is scanned.
+  (should (equal (dsh-bridge-test--latex-sources "`\\(x\\)") '("x")))
+  ;; Multi-line backtick spans are not tracked (an accepted false positive).
+  (should (equal (dsh-bridge-test--latex-sources "`a\n\\(x\\)\nb` \\(y\\)")
+                 '("x" "y"))))
+
+(ert-deftest dsh-bridge-view-latex-scans-containers-and-tables ()
+  (should (equal (dsh-bridge-test--latex-sources "> \\(x\\)") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "- \\(x\\)") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "| a | b |\n| --- | --- |\n| $x$ | y |"
+                  '(inline-dollar))
+                 '("x")))
+  ;; A blockquoted fence is not recognized, so its math is scanned.
+  (should (equal (dsh-bridge-test--latex-sources
+                  "> ```\n> \\(x\\)\n> ```")
+                 '("x"))))
+
+(ert-deftest dsh-bridge-view-latex-inline-dollar ()
+  (should-not (dsh-bridge-test--latex-scan "$x$"))
+  (should (equal (dsh-bridge-test--latex-sources "$x$" '(inline-dollar))
+                 '("x")))
+  ;; `$5$' remains ambiguous and is treated as math.
+  (should (equal (dsh-bridge-test--latex-sources "$5$" '(inline-dollar))
+                 '("5")))
+  (should-not (dsh-bridge-test--latex-scan
+               "costs $5 and $10 total" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-scan "a$x$ b" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-scan "$ x$" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-scan "$x $" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-scan "$x$5" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-scan "\\$x\\$" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-scan "$x\n\ny$" '(inline-dollar)))
+  (should (equal (dsh-bridge-test--latex-sources "$x\ny$" '(inline-dollar))
+                 '("x\ny")))
+  (should-not (dsh-bridge-test--latex-scan "$$x$$" '(inline-dollar))))
+
+(ert-deftest dsh-bridge-view-latex-environments ()
+  (dolist (name '("equation" "equation*" "align" "align*"
+                  "gather" "gather*" "multline" "multline*"
+                  "eqnarray" "eqnarray*" "flalign" "flalign*"
+                  "alignat" "alignat*"))
+    (let ((text (format "\\begin{%s}x=1\\end{%s}" name name)))
+      (should (equal (dsh-bridge-test--latex-sources text) (list text)))))
+  ;; `displaymath', unsupported names, and uppercase names stay literal.
+  (should-not (dsh-bridge-test--latex-scan
+               "\\begin{displaymath}x\\end{displaymath}"))
+  (should-not (dsh-bridge-test--latex-scan
+               "\\begin{displaymath*}x\\end{displaymath*}"))
+  (should-not (dsh-bridge-test--latex-scan
+               "\\begin{pmatrix}1\\end{pmatrix}"))
+  (should-not (dsh-bridge-test--latex-scan "\\begin{ALIGN}x\\end{ALIGN}"))
+  ;; The first own end at line end closes; nesting is not counted.
+  (should-not (dsh-bridge-test--latex-scan
+               "\\begin{align}\\begin{align}x\\end{align}\\end{align}"))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\begin{align}x\\end{gather}\\end{align}")
+                 '("\\begin{align}x\\end{gather}\\end{align}")))
+  (should-not (dsh-bridge-test--latex-scan "\\begin{align}x\\end{align} y"))
+  (should-not (dsh-bridge-test--latex-scan
+               "prose \\begin{align}x\\end{align}"))
+  (should-not (dsh-bridge-test--latex-scan "\\begin{align}\\end{align}"))
+  ;; An environment inside a delimited form inherits the delimiter's rules.
+  (should (equal (dsh-bridge-test--latex-sources
+                  "$$\\begin{align}x\\end{align}$$")
+                 '("\\begin{align}x\\end{align}")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\begin{align}x\n\ny\\end{align}")
+                 '("\\begin{align}x\n\ny\\end{align}"))))
+
+(ert-deftest dsh-bridge-view-latex-tag-and-size-cap ()
+  (dolist (text '("\\(x \\tag{1}\\)"
+                  "\\(\\text{\\tag}\\)"
+                  "\\(x \\tag\\)"
+                  "$$x \\tag{1}$$"
+                  "\\begin{align}x\\tag{1}\\end{align}"))
+    (let ((records (dsh-bridge-test--latex-scan text)))
+      (should (= (length records) 1))
+      (should-not (nth 4 (car records)))))
+  ;; A longer control word is not a `\tag' control sequence.
+  (should (nth 4 (car (dsh-bridge-test--latex-scan "\\(\\tagged\\)"))))
+  (let* ((at-cap (dsh-bridge-test--latex-scan
+                  (concat "\\(" (make-string 4000 ?x) "\\)")))
+         (over-cap (dsh-bridge-test--latex-scan
+                    (concat "\\(" (make-string 4001 ?x) "\\)"))))
+    (should (nth 4 (car at-cap)))
+    (should-not (nth 4 (car over-cap)))))
+
+(ert-deftest dsh-bridge-view-latex-max-span ()
+  ;; A closer beyond the per-candidate search limit stays literal.
+  (let ((dsh-bridge--latex-max-span 8))
+    (should-not (dsh-bridge-test--latex-scan
+                 (concat "\\[\n" (make-string 20 ?x) "\n\\]")))
+    (should (equal (dsh-bridge-test--latex-sources "\\[x\\]") '("x")))))
+
+(ert-deftest dsh-bridge-view-latex-code-span-exact-runs ()
+  (should-not (dsh-bridge-test--latex-scan "`foo``` \\(x\\)`"))
+  (should-not (dsh-bridge-test--latex-scan "``foo` \\(x\\)``"))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "`foo``` \\(x\\)` \\(y\\)")
+                 '("y"))))
+
+(ert-deftest dsh-bridge-view-latex-failed-display-preserves-inline ()
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\[x\\] trailing \\(y\\)")
+                 '("y")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "$$x$$ trailing \\(y\\)")
+                 '("y")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\begin{align}x\\end{align} trailing \\(y\\)")
+                 '("y")))
+  ;; Recovering other inline math must not resurrect failed display dollars.
+  (dolist (text '("$$x$$ trailing" "$$5 and $$10" "$$x$$ $$y$$"))
+    (should-not (dsh-bridge-test--latex-scan
+                 text '(inline-paren display-dollar inline-dollar)))))
+
+;;; The settled-web fixture corpus from math-view-plan.md
+
+(ert-deftest dsh-bridge-view-latex-web-fixtures ()
+  (should (equal (dsh-bridge-test--latex-sources
+                  "Inline \\(x\\) and mid \\[ y \\] bar.")
+                 '("x")))
+  (should-not (dsh-bridge-test--latex-scan "\\[ x \\] trailing"))
+  (should-not (dsh-bridge-test--latex-scan "$$$\\theta$$$"))
+  (should-not (dsh-bridge-test--latex-scan "$$5 and $$10"))
+  (should-not (dsh-bridge-test--latex-scan
+               "costs $5 and $10 total" '(inline-dollar)))
+  (should (equal (dsh-bridge-test--latex-sources "prose\n$$x$$") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "  \\[x\\]") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "   $$x$$") '("x")))
+  (should-not (dsh-bridge-test--latex-scan "    \\[x\\]"))
+  (should (equal (dsh-bridge-test--latex-sources "\\[x\n\\]") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "\\(x\ny\\)") '("x\ny")))
+  (should-not (dsh-bridge-test--latex-scan "\\(x\n\ny\\)"))
+  (should-not (dsh-bridge-test--latex-scan "\\[x"))
+  (should-not (dsh-bridge-test--latex-scan "$$x"))
+  (should-not (dsh-bridge-test--latex-scan "$$\n$$"))
+  (should-not (dsh-bridge-test--latex-scan "\\(\\)"))
+  (should-not (dsh-bridge-test--latex-scan "$$x$$ trailing"))
+  (should-not (dsh-bridge-test--latex-scan "$$x$$ $$y$$"))
+  (should-not (dsh-bridge-test--latex-scan "\\\\(x\\)"))
+  ;; Container and table math is scanned, as on the web.
+  (should (equal (dsh-bridge-test--latex-sources "> \\(x\\)") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "| a | b |\n| --- | --- |\n| \\(x\\) |")
+                 '("x")))
+  ;; Bare environments are a local extension.
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\begin{align}x\\end{align}")
+                 '("\\begin{align}x\\end{align}")))
+  ;; Sources are trimmed, but the full delimited span is recorded.
+  (let* ((text "\\[\n  x  \n\\]")
+         (record (car (dsh-bridge-test--latex-scan text))))
+    (should (equal (nth 3 record) "x"))
+    (should (equal (substring text (nth 0 record) (nth 1 record)) text))))
+
 (provide 'dsh-bridge-tests)
 ;;; dsh-bridge-tests.el ends here

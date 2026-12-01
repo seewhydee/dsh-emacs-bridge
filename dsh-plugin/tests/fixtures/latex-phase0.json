@@ -1,0 +1,215 @@
+{
+  "license": "GPL-3.0-or-later",
+  "note": "Phase 0 renderer fixtures measured from the standalone MathJax v3.2.2 worker in a directory with no node_modules and NODE_PATH unset. See math-view-plan.md section 10. These are inputs and expected output shapes for the Phase 3 worker tests; they are not produced by the current plugin build.",
+  "renderer": {
+    "package": "mathjax-full",
+    "version": "3.2.2",
+    "packages": ["base", "ams", "newcommand", "color"],
+    "format": "cjs",
+    "file": "lib/latex-render.cjs",
+    "bytes": 1658612,
+    "gzip9Bytes": 574843,
+    "sha256": "f5bdcd33b6343421dfadee8b1416fdd3ee0457ea61426f7d9ff9bae22f58bfd8",
+    "license": "Apache-2.0"
+  },
+  "measurements": {
+    "node": "26.13.1",
+    "esbuild": "0.28.2",
+    "requireMs": [56, 59],
+    "firstEquationMs": 10.5,
+    "next19EquationsMs": [35, 39],
+    "rssMb": [76.4, 76.7],
+    "twentyEquationSvgBytes": 65319
+  },
+  "cases": [
+    {
+      "name": "basic",
+      "tex": "E=mc^2",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -833.9 3845.1 915.9", "merror": false, "text": 0 }
+    },
+    {
+      "name": "frac",
+      "tex": "\\frac{1}{x^2-1}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -1342 3171 2143.9", "merror": false, "text": 0 }
+    },
+    {
+      "name": "matrix",
+      "tex": "\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -1450 3472 2400", "merror": false, "text": 0 }
+    },
+    {
+      "name": "align",
+      "tex": "\\begin{align}x&=1\\\\y&=2\\end{align}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -1400 2405.6 2300", "merror": false, "text": 0 }
+    },
+    {
+      "name": "align-star",
+      "tex": "\\begin{align*}x&=1\\\\y&=2\\end{align*}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -1400 2405.6 2300", "merror": false, "text": 0 }
+    },
+    {
+      "name": "gather",
+      "tex": "\\begin{gather}x=1\\\\y=2\\end{gather}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -1400 2405.6 2300", "merror": false, "text": 0 }
+    },
+    {
+      "name": "multline",
+      "tex": "\\begin{multline}x=1\\\\y=2\\end{multline}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -1500 35360 2500", "merror": false, "text": 0 }
+    },
+    {
+      "name": "flalign",
+      "tex": "\\begin{flalign}x&=1&y&=2\\end{flalign}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -750 35360 1000", "merror": false, "text": 0 }
+    },
+    {
+      "name": "alignat",
+      "tex": "\\begin{alignat}{2}x&=1&y&=2\\end{alignat}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -750 4729.1 1000", "merror": false, "text": 0 }
+    },
+    {
+      "name": "eqnarray",
+      "tex": "\\begin{eqnarray}x&=&1\\\\y&=&2\\end{eqnarray}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -1400 2405.8 2300", "merror": false, "text": 0 }
+    },
+    {
+      "name": "equation",
+      "tex": "\\begin{equation}x=1\\end{equation}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -666 2405.6 748", "merror": false, "text": 0 }
+    },
+    {
+      "name": "displaymath-rejected",
+      "tex": "\\begin{displaymath}x=1\\end{displaymath}",
+      "display": true,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "merror": true, "reject": "parse" }
+    },
+    {
+      "name": "tag-display-rejected",
+      "tex": "\\tag{1} x=y",
+      "display": true,
+      "expect": { "ok": true, "roots": 3, "nested": 2, "rootViewBox": null, "rootWidth": "100%", "merror": false, "reject": "unsupported-layout" }
+    },
+    {
+      "name": "tag-inline-edge",
+      "tex": "\\tag{1} x=y",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -583 2395.6 788", "merror": false, "text": 0, "note": "MathJax silently drops the inline tag; output-based rejection cannot see it." }
+    },
+    {
+      "name": "text-cjk",
+      "tex": "\\text{中文}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -750 2000 950", "merror": false, "text": 2 }
+    },
+    {
+      "name": "text-emoji",
+      "tex": "\\text{😀}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -750 600 950", "merror": false, "text": 1 }
+    },
+    {
+      "name": "text-accent",
+      "tex": "\\text{é}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -750 600 950", "merror": false, "text": 1 }
+    },
+    {
+      "name": "text-greek",
+      "tex": "\\text{αβγ}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -750 1800 950", "merror": false, "text": 3 }
+    },
+    {
+      "name": "mathbb",
+      "tex": "\\mathbb{R}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -683 722 683", "merror": false, "text": 0 }
+    },
+    {
+      "name": "mathcal",
+      "tex": "\\mathcal{L}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -705 690 727", "merror": false, "text": 0 }
+    },
+    {
+      "name": "mathfrak",
+      "tex": "\\mathfrak{g}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -470 504 679", "merror": false, "text": 0 }
+    },
+    {
+      "name": "color",
+      "tex": "\\color{red}{x}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -442 572 453", "merror": false, "text": 0 }
+    },
+    {
+      "name": "newcommand",
+      "tex": "\\newcommand{\\foo}{\\mathbf{Z}}\\foo+1",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 -686 2425.4 768", "merror": false, "text": 0 }
+    },
+    {
+      "name": "unknown-macro",
+      "tex": "\\unknownmacro{x}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "merror": true, "reject": "parse" }
+    },
+    {
+      "name": "href-rejected",
+      "tex": "\\href{javascript:alert(1)}{x}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "merror": true, "reject": "parse" }
+    },
+    {
+      "name": "html-rejected",
+      "tex": "\\htmlClass{evil}{x}",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "merror": true, "reject": "parse" }
+    },
+    {
+      "name": "empty",
+      "tex": "",
+      "display": false,
+      "expect": { "ok": true, "roots": 1, "nested": 0, "rootViewBox": "0 0 16 16", "merror": false, "text": 0, "note": "Scanner skips empty bodies; no request is sent." }
+    }
+  ],
+  "macroIsolation": [
+    {
+      "first": { "tex": "\\newcommand{\\foo}{\\mathbf{Z}}\\foo", "merror": false },
+      "second": { "tex": "\\foo + 1", "merror": true }
+    },
+    {
+      "first": { "tex": "\\def\\foo{\\mathbf{Z}}\\foo", "merror": false },
+      "second": { "tex": "\\foo + 1", "merror": true }
+    }
+  ],
+  "environmentViewBox": {
+    "equation": "0 -666 2405.6 748",
+    "align": "0 -1400 2405.6 2300",
+    "gather": "0 -1400 2405.6 2300",
+    "multline": "0 -1500 35360 2500",
+    "flalign": "0 -750 35360 1000",
+    "alignat": "0 -750 4729.1 1000",
+    "eqnarray": "0 -1400 2405.8 2300",
+    "displaymath": null
+  },
+  "knownLimitations": [
+    "displaymath and displaymath* emit merror in MathJax v3.2.2 and are source-only.",
+    "A display \\tag is full-width with nested <svg> and is rejected to source.",
+    "An inline \\tag is silently dropped by MathJax; the v1 scanner conservatively rejects every \\tag control sequence to source so no tag is lost.",
+    "Non-ASCII \\text uses <text> and the host's serif font; missing glyphs may show tofu.",
+    "The 4.7-11.7 MB MathJax v4 font payload and its unresolved GUST redistribution gate are recorded in math-view-plan.md section 10.2."
+  ]
+}
