@@ -36,12 +36,13 @@ EMACS_STAGE   := dsh-plugin/emacs/dsh-bridge-$(VERSION)
 EMACS_STAGED  := $(EMACS_STAGE)/dsh-bridge-pkg.el
 
 PLUGIN_SRC := $(wildcard dsh-plugin/src/*.ts dsh-plugin/src/client/*.ts dsh-plugin/src/client/*.tsx)
+LATEX_RENDER := dsh-plugin/lib/latex-render.cjs
 
 .PHONY: all build package release test clean no-stale-elc publish descriptor-check no-eager-load autoload-check
 
 all: build package
 
-build: $(EMACS_STAGED) dsh-plugin/lib/index.js dsh-plugin/lib/client.js
+build: $(EMACS_STAGED) dsh-plugin/lib/index.js dsh-plugin/lib/client.js $(LATEX_RENDER)
 
 # The staged leaf is what the Plugins-page install route consumes.  Both the
 # Node-free Makefile path and the plugin build path converge here (the plugin's
@@ -58,10 +59,15 @@ dsh-plugin/node_modules: dsh-plugin/package.json
 # fall back to invoking the builders directly.  The grouped target runs
 # `pnpm build' only once under parallel make, after explicit staging;
 # `pnpm build' also stages for developers who invoke it directly.
-dsh-plugin/lib/index.js dsh-plugin/lib/client.js &: $(EMACS_STAGED) $(PLUGIN_SRC) dsh-plugin/tsdown.config.ts dsh-plugin/tsdown.client.config.ts | dsh-plugin/node_modules
+#
+# Build order matters: tsdown cleans lib/ on both passes, so the LaTeX
+# renderer bundle (`scripts/build-latex-render.mjs') runs last, after the
+# host and client outputs, in the normal path and the fallback alike.
+dsh-plugin/lib/index.js dsh-plugin/lib/client.js $(LATEX_RENDER) &: $(EMACS_STAGED) $(PLUGIN_SRC) dsh-plugin/tsdown.config.ts dsh-plugin/tsdown.client.config.ts dsh-plugin/scripts/build-latex-render.mjs | dsh-plugin/node_modules
 	cd dsh-plugin && { pnpm build || { \
-	  echo "pnpm build failed; invoking tsdown directly"; \
-	  ./node_modules/.bin/tsdown && ./node_modules/.bin/tsdown --config tsdown.client.config.ts; \
+	  echo "pnpm build failed; invoking the builders directly"; \
+	  ./node_modules/.bin/tsdown && ./node_modules/.bin/tsdown --config tsdown.client.config.ts && \
+	    node scripts/build-latex-render.mjs; \
 	}; }
 
 package: $(TAR)

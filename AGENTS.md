@@ -9,9 +9,12 @@
   - `src/logic.ts`, `src/outbox.ts`, `src/session-report.ts`, `src/detail-query.ts`, `src/emacs-logic.ts` — pure, dependency-free logic (no Cordis/dsh runtime imports).
   - `src/http.ts`, `src/attachments.ts`, `src/emacs.ts`, `src/errors.ts` — host runtime adapters and errors.
   - `src/detail.ts` — bounded display diffing for the optional detail inspector; it carries the `diff` runtime dependency and is imported by `index.ts`, never by `logic.ts`.
+  - `src/latex-protocol.ts` — shared LaTeX wire types, `MAX_LATEX_*` bounds, and the serialized-response bound both the worker and the host apply.
+  - `src/latex-render.ts` — worker-only MathJax conversion and SVG sanitizer; bundled separately as `lib/latex-render.cjs`, never imported by the host entry.
   - `src/client/` — browser client half ("Send to Emacs" action, draft push, SSE-driven panel dismissal, Plugins-page Emacs-install card).
   - `tests/` — Vitest specs for the pure modules.
   - `scripts/stage-emacs.mjs` — stages the versioned multi-file Emacs package leaf for both `pnpm build` and `prepack`; `scripts/prepack.mjs` owns the release assertions.
+  - `scripts/build-latex-render.mjs` — esbuild-bundles `src/latex-render.ts` (MathJax inlined) to CJS `lib/latex-render.cjs`; it must run after both tsdown passes because tsdown cleans `lib/`, and `pretest` runs it for artifact tests.
   - `tsdown.config.ts` / `tsdown.client.config.ts` — host build → ESM `lib/index.js`; browser build → CJS `lib/client.js`.
 - `emacs/`
   - `dsh-bridge.el` — the baseline Emacs library (feature `dsh-bridge`, prefix `dsh-bridge-`, internal `dsh-bridge--`), self-contained over the loopback interface.
@@ -51,7 +54,7 @@ The Cordis id is never an install name: every install surface (the CLI and the P
 ## Commands
 
 ```sh
-make build     # build the plugin → dsh-plugin/lib/index.js + lib/client.js
+make build     # build the plugin → dsh-plugin/lib/index.js + lib/client.js + lib/latex-render.cjs
 make package   # stage dsh-bridge-<version>.tar (pure-elisp Emacs package; no Node toolchain needed)
 make release   # build, then pack + stage both release artifacts in .release/ (publish per "Release procedure")
 make publish   # upload the staged plugin tarball to npm (refuses unless HEAD is the release tag)

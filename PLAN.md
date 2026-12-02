@@ -140,7 +140,7 @@ workspace review (`workspaceChanges`) remains a
 possible separate review UI because its recorders are live-only and cannot be
 replayed cold; it is not part of the item inspector.
 
-## Inline LaTeX in DSH-View (Phases 1–2 complete)
+## Inline LaTeX in DSH-View (Phases 1–3 complete)
 
 DSH replies containing LaTeX should render as images in DSH-View without
 breaking the view's incremental fill, provenance checks, or Markdown
@@ -187,9 +187,28 @@ and strips them on refontification, so a text-property image would vanish;
 overlays survive. A full re-render or buffer kill reaps the buffer's overlays
 and registry entries, and source-only spans (`\tag`, over-cap) are never
 registered. The earlier U+FFFC replacement was dropped for this reason and
-because it lost equations from copies and raw Markdown. The remaining design
-is unchanged: a bearer-authenticated host render route backed by a lazily
-created worker, then overlay image completion. Phase 3 is next.
+because it lost equations from copies and raw Markdown.
+
+**Worker and sanitizer (Phase 3).** `src/latex-render.ts` is bundled by
+`scripts/build-latex-render.mjs` into the standalone CommonJS
+`lib/latex-render.cjs` (about 1.67 MB; 234 bundled inputs, all of MathJax's 232
+files plus the worker and protocol modules). The build runs after both tsdown
+passes, from the Makefile fallback, and from `pretest`, so `make test` always
+grades the real artifact. The file also serves `parentPort` when started as a
+worker. Every item gets a fresh `TeX` jax and document, so macros cannot leak
+between equations; `\tag` sources and empty bodies are rejected before
+conversion. MathJax's SVG is re-parsed and rebuilt against a narrow allowlist
+(`svg`, `defs`, `g`, `path`, `rect`, `use`, narrow `text`) with internal-only
+references and validated paint, then returned with numeric root `viewBox`
+geometry or a stable failure reason. Fraction and root rules (`rect`), the
+empty space-glyph path, and bold/italic system-font runs are part of that
+accepted vocabulary; stretchy bars, braces, arrows, and delimiters emit nested
+SVG and stay source in v1. Request bounds live in `src/latex-protocol.ts`, as
+does the response bound, which measures the serialized JSON body (JSON
+escaping, ids, geometry, failures, envelope) rather than raw SVG lengths. The
+build refuses a bundle that would carry another library's license. The remaining design is unchanged: a
+bearer-authenticated host render route backed by a lazily created worker, then
+overlay image completion. Phase 4 is next.
 
 ## Why not ACP
 

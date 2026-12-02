@@ -26,8 +26,10 @@
   "files": [
     "lib/index.js",
     "lib/client.js",
+    "lib/latex-render.cjs",
     "cordis.patch.yml",
-    "emacs"
+    "emacs",
+    "THIRD_PARTY_NOTICES"
   ],
   "dsh": {
     "bundle": {
@@ -38,8 +40,9 @@
     }
   },
   "scripts": {
-    "build": "node scripts/stage-emacs.mjs && tsdown && tsdown --config tsdown.client.config.ts",
+    "build": "node scripts/stage-emacs.mjs && tsdown && tsdown --config tsdown.client.config.ts && node scripts/build-latex-render.mjs",
     "prepack": "node scripts/prepack.mjs",
+    "pretest": "node scripts/build-latex-render.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.host.json --noEmit && tsc -p tsconfig.client.json --noEmit"
   },
@@ -74,6 +77,8 @@
     "@deepseek-ai/schemastery": "^3.19.0",
     "@types/node": "^22.20.5",
     "@types/react": "~19.3",
+    "esbuild": "0.28.2",
+    "mathjax-full": "3.2.2",
     "react": "^19.3.1",
     "tsdown": "^0.22.2",
     "typescript": "^5.9.3",

@@ -1,0 +1,117 @@
+// dsh-emacs-bridge — LaTeX renderer protocol and bounds.
+// Copyright (C) 2026  Chong Yidong <cyd@stupidchicken.com>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// This module is shared by the standalone MathJax worker (`latex-render.ts`,
+// bundled as `lib/latex-render.cjs`), the route's request validation, and the
+// host-side worker adapter.  It has no package dependency (only Node's
+// `Buffer`), so importing it never pulls MathJax into the host bundle.
+
+/** Most equations a single render request may carry. */
+export const MAX_LATEX_ITEMS = 50
+
+/** Longest TeX source for one equation, in UTF-16 code units.  The Emacs
+ * scanner caps a span at 4,000 characters; counting UTF-16 units here is
+ * never more permissive, so only astral-plane-heavy input can be scanned as
+ * renderable and still fall back to source at this cap. */
+export const MAX_LATEX_TEX_CHARS = 4000
+
+/** Largest sanitized SVG for one equation, in UTF-8 bytes. */
+export const MAX_LATEX_SVG_BYTES = 1024 * 1024
+
+/** Largest serialized JSON response body, in UTF-8 bytes.  The bound covers
+ * the whole `{"items":[...]}` payload — JSON escaping, ids, geometry, failure
+ * fields, the envelope, and item separators — not just the SVG strings.  A
+ * batch that would exceed it fails the offending items instead. */
+export const MAX_LATEX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+/** Largest accepted absolute SVG geometry value, in MathJax units (1/1000 em).
+ * The widest valid display box is about 35,000 units, so this is far above
+ * sound output while still bounding what Emacs has to size. */
+export const MAX_LATEX_GEOMETRY = 1_000_000
+
+/** Macro substitutions allowed while converting one equation. */
+export const MAX_LATEX_MACROS = 1000
+
+/** Stable per-item failure reasons.  The worker never emits `timeout`; the
+ * host adapter uses it when its own wall-clock deadline expires. */
+export type LatexFailure = 'parse' | 'too-large' | 'invalid' | 'unsupported-layout' | 'timeout'
+
+/** One equation to render.  `id` is chosen by the host and echoed unchanged. */
+export interface LatexItemRequest {
+  id: number
+  tex: string
+  display: boolean
+}
+
+/** A rendered equation.  `svg` is the sanitized, size-independent SVG root:
+ * it carries `viewBox` but no width/height, and every reference is internal.
+ * `viewBox` is `[minX, minY, width, height]`. */
+export interface LatexItemSuccess {
+  id: number
+  ok: true
+  svg: string
+  viewBox: [number, number, number, number]
+}
+
+/** An equation that stays source text in Emacs. */
+export interface LatexItemFailure {
+  id: number
+  ok: false
+  error: LatexFailure
+}
+
+export type LatexItemResult = LatexItemSuccess | LatexItemFailure
+
+/** Message sent to the bundled worker. */
+export interface LatexWorkerRequest {
+  type: 'render'
+  items: LatexItemRequest[]
+}
+
+/** Worker reply: one result per requested item, in request order.  `fault`
+ * means the message itself was malformed, so no results can be trusted. */
+export type LatexWorkerResponse =
+  | { type: 'results', items: LatexItemResult[] }
+  | { type: 'fault', error: 'invalid' | 'too-large' }
+
+/** Bytes the route's JSON envelope (without items) contributes. */
+const RESPONSE_ENVELOPE_BYTES = Buffer.byteLength('{"items":[]}', 'utf8')
+
+/** Bound a batch of finished results so the route's serialized JSON body fits
+ * in `MAX_LATEX_RESPONSE_BYTES`.  Each result is measured as it will actually
+ * be sent: `JSON.stringify` covers escaped quotes and backslashes in attribute
+ * data as well as ids, geometry, failures, and the envelope, none of which the
+ * raw SVG byte count sees.  If the batch is too large, successes are refused
+ * from the end (the same prefix-keeps-its-results rule as before) and replaced
+ * with `too-large` failures; failure items themselves are kept, since the
+ * client matches results by id and at most `MAX_LATEX_ITEMS` of them are tiny. */
+export function boundLatexResponse(results: readonly LatexItemResult[]): LatexItemResult[] {
+  const sizes = results.map(result => Buffer.byteLength(JSON.stringify(result), 'utf8'))
+  const separators = Math.max(0, results.length - 1)
+  let bytes = RESPONSE_ENVELOPE_BYTES + separators + sizes.reduce((total, size) => total + size, 0)
+  if (bytes <= MAX_LATEX_RESPONSE_BYTES) return [...results]
+  const bounded = [...results]
+  for (let index = results.length - 1; index >= 0 && bytes > MAX_LATEX_RESPONSE_BYTES; index -= 1) {
+    const result = results[index]
+    if (!result.ok) continue
+    const failure: LatexItemResult = { id: result.id, ok: false, error: 'too-large' }
+    const failureSize = Buffer.byteLength(JSON.stringify(failure), 'utf8')
+    bytes -= sizes[index] - failureSize
+    sizes[index] = failureSize
+    bounded[index] = failure
+  }
+  return bounded
+}
