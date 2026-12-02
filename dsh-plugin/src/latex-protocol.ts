@@ -87,6 +87,56 @@ export type LatexWorkerResponse =
   | { type: 'results', items: LatexItemResult[] }
   | { type: 'fault', error: 'invalid' | 'too-large' }
 
+/** A validated `/latex/render` body, or the status and message to refuse it.
+ * 400 is a malformed request; 413 is an input cap (too many items or a too
+ * long source). */
+export type LatexRequestValidation =
+  | { ok: true, items: LatexItemRequest[] }
+  | { ok: false, status: 400 | 413, error: string }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Validate one `/latex/render` request body: exactly one `items` array of
+ * exactly `{id, tex, display}` objects with unique non-negative safe-integer
+ * ids. Extra fields are refused rather than ignored, because they could only
+ * be an attempt to configure the renderer through the request. */
+export function validateLatexRequest(body: unknown): LatexRequestValidation {
+  if (!isRecord(body)) return { ok: false, status: 400, error: 'body must be a JSON object' }
+  const keys = Object.keys(body)
+  if (keys.length !== 1 || keys[0] !== 'items') {
+    return { ok: false, status: 400, error: 'body must carry exactly one "items" array' }
+  }
+  const rawItems = body.items
+  if (!Array.isArray(rawItems)) return { ok: false, status: 400, error: '"items" must be an array' }
+  if (rawItems.length > MAX_LATEX_ITEMS) {
+    return { ok: false, status: 413, error: `at most ${MAX_LATEX_ITEMS} items per request` }
+  }
+  const ids = new Set<number>()
+  const items: LatexItemRequest[] = []
+  for (const [index, raw] of rawItems.entries()) {
+    if (!isRecord(raw)) return { ok: false, status: 400, error: `item ${index} must be an object` }
+    const fields = Object.keys(raw)
+    if (fields.length !== 3 || fields.some(field => field !== 'id' && field !== 'tex' && field !== 'display')) {
+      return { ok: false, status: 400, error: `item ${index} must carry exactly id, tex, and display` }
+    }
+    const { id, tex, display } = raw
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) {
+      return { ok: false, status: 400, error: `item ${index} id must be a non-negative safe integer` }
+    }
+    if (ids.has(id)) return { ok: false, status: 400, error: `item ${index} repeats id ${id}` }
+    if (typeof tex !== 'string') return { ok: false, status: 400, error: `item ${index} tex must be a string` }
+    if (typeof display !== 'boolean') return { ok: false, status: 400, error: `item ${index} display must be a boolean` }
+    if (tex.length > MAX_LATEX_TEX_CHARS) {
+      return { ok: false, status: 413, error: `item ${index} TeX exceeds ${MAX_LATEX_TEX_CHARS} characters` }
+    }
+    ids.add(id)
+    items.push({ id, tex, display })
+  }
+  return { ok: true, items }
+}
+
 /** Bytes the route's JSON envelope (without items) contributes. */
 const RESPONSE_ENVELOPE_BYTES = Buffer.byteLength('{"items":[]}', 'utf8')
 

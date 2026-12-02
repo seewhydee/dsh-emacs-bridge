@@ -117,6 +117,13 @@
 //        abandoned/log-only live attempt, or subagent-owned session. Cold
 //        and archived sessions are read without resuming (they never acquire
 //        live state); the route requires the bearer token.
+//   POST /dsh-bridge/latex/render { items: [{id, tex, display}] }
+//        -> { items: [{id, ok: true, svg, viewBox} | {id, ok: false, error}] }
+//        for DSH-View LaTeX spans. No session is resolved or mutated. Bounded
+//        at 50 items per request, 1 MiB per sanitized SVG, and 4 MiB for the
+//        serialized reply; one lazy worker serializes batches under a 5 s
+//        deadline, 429 when two batches already wait, 503 when the worker is
+//        unavailable, 504 on timeout, 413 for input caps.
 //   POST /dsh-bridge/draft { text, sessionId? }   -> push a composer draft (SSE)
 //   GET  /dsh-bridge/outbox                       -> collect DSH->Emacs entries
 //   POST /dsh-bridge/outbox { messageId, sessionId, source? }
@@ -377,6 +384,8 @@ import {
   resolveBundledEmacsPackage,
 } from './emacs-logic.ts'
 import { BridgeError, errorMessage } from './errors.ts'
+import { LatexRenderer } from './latex.ts'
+import { validateLatexRequest } from './latex-protocol.ts'
 import {
   attachmentFailure,
   prepareAttachments,
@@ -2338,6 +2347,11 @@ export function apply(ctx: Context, config?: Config): void {
     'dsh-bridge: approval answerer',
   )
 
+  // The renderer's worker is created on the first render request and torn
+  // down by this effect on reload, so an idle bridge never pays for MathJax.
+  const latexRenderer = new LatexRenderer()
+  ctx.effect(() => () => latexRenderer.dispose(), 'dsh-bridge: LaTeX renderer')
+
   // Registered inside an effect so a config hot-reload disposes the route
   // before re-applying — a duplicate (kind, path) registration throws.
   //
@@ -2435,6 +2449,24 @@ export function apply(ctx: Context, config?: Config): void {
 
       if (!authorized(req)) {
         sendJson(res, 401, { error: 'unauthorized' })
+        return
+      }
+
+      // Convert DSH-View LaTeX spans. Deliberately session-free: the request
+      // names no target, and the worker sees TeX rather than any session
+      // state. `validateLatexRequest` refuses a body whose shape or caps are
+      // wrong before the queue is touched.
+      if (req.method === 'POST' && pathname === '/dsh-bridge/latex/render') {
+        try {
+          const validated = validateLatexRequest(await readJson(req))
+          if (!validated.ok) {
+            sendJson(res, validated.status, { error: validated.error })
+            return
+          }
+          sendJson(res, 200, { items: await latexRenderer.render(validated.items) })
+        } catch (error: unknown) {
+          sendBridgeError(res, error)
+        }
         return
       }
 

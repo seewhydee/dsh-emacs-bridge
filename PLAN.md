@@ -140,7 +140,7 @@ workspace review (`workspaceChanges`) remains a
 possible separate review UI because its recorders are live-only and cannot be
 replayed cold; it is not part of the item inspector.
 
-## Inline LaTeX in DSH-View (Phases 1–3 complete)
+## Inline LaTeX in DSH-View (Phases 1–4 complete)
 
 DSH replies containing LaTeX should render as images in DSH-View without
 breaking the view's incremental fill, provenance checks, or Markdown
@@ -206,9 +206,28 @@ accepted vocabulary; stretchy bars, braces, arrows, and delimiters emit nested
 SVG and stay source in v1. Request bounds live in `src/latex-protocol.ts`, as
 does the response bound, which measures the serialized JSON body (JSON
 escaping, ids, geometry, failures, envelope) rather than raw SVG lengths. The
-build refuses a bundle that would carry another library's license. The remaining design is unchanged: a
-bearer-authenticated host render route backed by a lazily created worker, then
-overlay image completion. Phase 4 is next.
+build refuses a bundle that would carry another library's license.
+
+**Route and client (Phase 4).** `POST /dsh-bridge/latex/render` is a
+session-free bearer route: pure validation in `latex-protocol.ts` refuses extra
+fields, duplicate ids, more than 50 items, and over-long sources before
+`latex.ts` queues anything. The adapter creates the worker on first use, runs
+one batch at a time with two allowed waiters (429 beyond), applies a five-second
+deadline and Node resource limits, and terminates and recreates the worker after
+a timeout, crash, or malformed/oversized reply; its `ctx.effect` disposes it on
+reload, and the host re-bounds the serialized reply before writing it.
+
+The companion batches Emacs renders with a 50 ms debounce, keeps one request in
+flight, deduplicates by `(tex display)` and fans out to every span that wants the
+result, caps the pending queue, retries 429 within the client's eight-second
+deadline, and warns once per session when the route or worker is unavailable.
+Its dedicated `url-retrieve` wrapper cancels the process on timeout and settles
+each batch exactly once; a 404 for the route does not mark the whole bridge
+unreachable. Replies are bounded before parsing (body bytes, then per-item SVG
+bytes, with duplicate result ids ignored), and successes are cached under count
+and byte bounds. The
+overlay image itself is Phase 5's job, so an equation still shows its source
+after the cache fills.
 
 ## Why not ACP
 

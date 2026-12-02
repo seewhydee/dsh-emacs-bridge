@@ -763,14 +763,23 @@ translated ordinal.  Later refreshes keep using the committed identity."
 
 ;;; LaTeX spans in DSH-View
 
-(defun dsh-bridge-extras-tests--latex-fill (text)
-  "Replace the current buffer with TEXT as one DSH-View reply segment."
+(defun dsh-bridge-extras-tests--latex-fill (text &optional schedule)
+  "Replace the current buffer with TEXT as one DSH-View reply segment.
+Unless SCHEDULE is non-nil, suppress the render scheduler so tests that
+only inspect annotation never start a request or leave a timer behind."
   (let ((inhibit-read-only t))
     (erase-buffer))
   (dsh-bridge-view-mode)
-  (let ((inhibit-read-only t))
-    (dsh-bridge--view-insert-segment
-     (list (cons 'text text) (cons 'time 1000) (cons 'step 1)))))
+  (let ((insert (lambda ()
+                  (let ((inhibit-read-only t))
+                    (dsh-bridge--view-insert-segment
+                     (list (cons 'text text) (cons 'time 1000)
+                           (cons 'step 1)))))))
+    (if schedule
+        (funcall insert)
+      (cl-letf (((symbol-function 'dsh-bridge-extras--latex-schedule)
+                 #'ignore))
+        (funcall insert)))))
 
 (defun dsh-bridge-extras-tests--latex-spans ()
   "Return (BEG END OVERLAY PLIST) for each LaTeX span in the buffer."
@@ -1128,5 +1137,409 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
       (should-not (dsh-bridge-extras-tests--latex-spans)))))
 
 (provide 'dsh-bridge-extras-tests)
+
+
+;;; LaTeX rendering queue
+
+(defun dsh-bridge-extras-tests--latex-reset ()
+  "Reset the render queue, in-flight batch, warnings, and cache."
+  (when (timerp dsh-bridge-extras--latex-timer)
+    (cancel-timer dsh-bridge-extras--latex-timer))
+  (setq dsh-bridge-extras--latex-queue nil
+        dsh-bridge-extras--latex-queue-bytes 0
+        dsh-bridge-extras--latex-timer nil
+        dsh-bridge-extras--latex-inflight nil
+        dsh-bridge-extras--latex-warned nil
+        dsh-bridge-extras--latex-cache-bytes-used 0)
+  (clrhash dsh-bridge-extras--latex-cache))
+
+(defun dsh-bridge-extras-tests--latex-response (request-ids &optional svg)
+  "Maybe build the JSON body for a successful reply to REQUEST-IDS."
+  (json-encode
+   `((items . ,(mapcar
+                (lambda (id)
+                  `((id . ,id) (ok . t)
+                    (svg . ,(or svg "<svg/>"))
+                    (viewBox . (0 0 10 10))))
+                request-ids)))))
+
+(defun dsh-bridge-extras-tests--latex-ids (payload)
+  "Return the request IDs in PAYLOAD."
+  (mapcar (lambda (item) (alist-get 'id item)) (alist-get 'items payload)))
+
+(ert-deftest dsh-bridge-extras-latex-queue-debounces-and-dedups ()
+  "A batch is debounced, one item per equation, and fanned out to spans."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((scheduled nil) (posts nil))
+    (cl-letf (((symbol-function 'run-at-time)
+               (lambda (delay _repeat function)
+                 (setq scheduled (cons delay function))
+                 (timer-create)))
+              ((symbol-function 'dsh-bridge-extras--latex-post)
+               (lambda (payload _timeout callback)
+                 (push (cons payload callback) posts))))
+      (with-temp-buffer
+        (dsh-bridge-extras-tests--latex-fill
+         "a \\(x\\) b \\(x\\) c \\(y\\)" t)
+        (should (= (length dsh-bridge-extras--latex-queue) 3))
+        (should (= (car scheduled) dsh-bridge-extras--latex-batch-delay))
+        (should (functionp (cdr scheduled)))
+        (dsh-bridge-extras--latex-flush)
+        (should (= (length posts) 1))
+        (let* ((payload (car (car posts)))
+               (callback (cdr (car posts)))
+               (items (alist-get 'items payload))
+               (map (nth 4 dsh-bridge-extras--latex-inflight)))
+          (should (= (length items) 2))
+          (should (equal (mapcar (lambda (item) (alist-get 'tex item)) items)
+                         '("x" "y")))
+          (let* ((rid (alist-get 'id (car items)))
+                 (ids (cdr (cdr (assq rid map)))))
+            (should (= (length ids) 2)))
+          (funcall callback 200
+                   (dsh-bridge-extras-tests--latex-response
+                    (dsh-bridge-extras-tests--latex-ids payload)))
+          (should-not dsh-bridge-extras--latex-inflight)
+          (should (equal (plist-get (dsh-bridge-extras--latex-cached "x" nil)
+                                    :svg)
+                         "<svg/>"))
+          (should (dsh-bridge-extras--latex-cached "y" nil)))))))
+
+(ert-deftest dsh-bridge-extras-latex-one-batch-in-flight ()
+  "New work waits for the batch on the wire, then schedules itself."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((scheduled nil) (posts nil))
+    (cl-letf (((symbol-function 'run-at-time)
+               (lambda (_delay _repeat function)
+                 (setq scheduled function)
+                 (timer-create)))
+              ((symbol-function 'dsh-bridge-extras--latex-post)
+               (lambda (payload _timeout callback)
+                 (push (cons payload callback) posts))))
+      (with-temp-buffer
+        (dsh-bridge-extras-tests--latex-fill "\\(x\\)" t)
+        (dsh-bridge-extras--latex-flush)
+        (should (= (length posts) 1))
+        (setq scheduled nil)
+        ;; Keep the second span alive while the first batch settles: a
+        ;; killed buffer would (correctly) prune its queued equation.
+        (with-temp-buffer
+          (dsh-bridge-extras-tests--latex-fill "\\(y\\)" t)
+          (should-not scheduled)
+          (should (= (length dsh-bridge-extras--latex-queue) 1))
+          (funcall (cdr (car posts)) 200
+                   (dsh-bridge-extras-tests--latex-response
+                    (dsh-bridge-extras-tests--latex-ids (car (car posts)))))
+          (should (functionp scheduled))
+          (funcall scheduled)
+          (should (= (length posts) 2)))))))
+
+(ert-deftest dsh-bridge-extras-latex-queue-caps ()
+  "The pending count and byte caps keep surplus equations as source."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      (let ((dsh-bridge-extras--latex-max-pending 2))
+        (dsh-bridge-extras--latex-enqueue "a" nil 1)
+        (dsh-bridge-extras--latex-enqueue "b" nil 2)
+        (dsh-bridge-extras--latex-enqueue "c" nil 3)
+        (should (= (length dsh-bridge-extras--latex-queue) 2))
+        (should (= (length warnings) 1)))
+      (dsh-bridge-extras-tests--latex-reset)
+      (let ((dsh-bridge-extras--latex-max-pending-bytes 3))
+        (dsh-bridge-extras--latex-enqueue "aa" nil 1)
+        (dsh-bridge-extras--latex-enqueue "bb" nil 2)
+        (should (= (length dsh-bridge-extras--latex-queue) 1))
+        (should (= dsh-bridge-extras--latex-queue-bytes 2))))))
+
+(ert-deftest dsh-bridge-extras-latex-settle-caches-and-ignores-noise ()
+  "Only requested, well-formed successes are cached; junk is ignored."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      (setq dsh-bridge-extras--latex-inflight
+            (list 7 (float-time) 1 nil
+                  (list (cons 10 (cons (cons "x" nil) (list 1 3))))))
+      (dsh-bridge-extras--latex-settle
+       7 200
+       (json-encode
+        '((items . (((id . 10) (ok . t) (svg . "<svg/>") (viewBox . (0 0 1 1)))
+                    ((id . 10) (ok . t) (svg . "<svg/>") (viewBox . (0 0 1 1)))
+                    ((id . 99) (ok . t) (svg . "<svg/>") (viewBox . (0 0 1 1))))))))
+      (should (dsh-bridge-extras--latex-cached "x" nil))
+      (should-not (dsh-bridge-extras--latex-cached "y" nil))
+      ;; A requested ID missing from the reply is left source-only.
+      (dsh-bridge-extras-tests--latex-reset)
+      (setq dsh-bridge-extras--latex-inflight
+            (list 9 (float-time) 1 nil
+                  (list (cons 10 (cons (cons "z" nil) (list 1))))))
+      (dsh-bridge-extras--latex-settle
+       9 200
+       (json-encode '((items . (((id . 99) (ok . t) (svg . "<svg/>")
+                                 (viewBox . (0 0 1 1))))))))
+      (should-not (dsh-bridge-extras--latex-cached "z" nil))
+      (should-not warnings)
+      (should-not dsh-bridge-extras--latex-inflight))))
+
+(ert-deftest dsh-bridge-extras-latex-payload-uses-json-booleans ()
+  "Inline and display math reach the host as JSON booleans."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((posts nil))
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-post)
+               (lambda (payload _timeout _callback) (push payload posts)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      (with-temp-buffer
+        (dsh-bridge-extras-tests--latex-fill "\\(x\\) and\n\\[y\\]")
+        (dsh-bridge-extras--latex-flush)
+        (should (= (length posts) 1))
+        (let ((encoded (json-encode (car posts))))
+          (should (string-match-p "\"display\":false" encoded))
+          (should (string-match-p "\"display\":true" encoded)))))))
+
+(ert-deftest dsh-bridge-extras-latex-cache-skips-request ()
+  "A cached equation is not requested again after a rebuild."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((posts 0))
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-post)
+               (lambda (&rest _) (cl-incf posts)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      (dsh-bridge-extras--latex-cache-put (cons "x" nil) "<svg/>" '(0 0 1 1))
+      (with-temp-buffer
+        (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+        (dsh-bridge-extras--latex-flush)
+        (should (= posts 0))
+        (should-not dsh-bridge-extras--latex-queue)))))
+
+(ert-deftest dsh-bridge-extras-latex-settle-rejects-bad-bodies ()
+  "A malformed or ill-typed body warns once and caches nothing."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      (dolist (body '("{not json"
+                      "{\"items\": [{\"id\": 10, \"ok\": true}]}"
+                      "{\"items\": [{\"id\": \"ten\", \"ok\": true}]}"))
+        (setq dsh-bridge-extras--latex-inflight
+              (list 8 (float-time) 1 nil
+                    (list (cons 10 (cons (cons "x" nil) (list 1))))))
+        (dsh-bridge-extras--latex-settle 8 200 body)
+        (should-not dsh-bridge-extras--latex-inflight)
+        (should-not (plist-get (dsh-bridge-extras--latex-cached "x" nil) :svg)))
+      (should (= (length warnings) 1)))))
+
+(ert-deftest dsh-bridge-extras-latex-settle-ignores-duplicate-ids ()
+  "A repeated result ID is processed once; later occurrences are ignored."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      (setq dsh-bridge-extras--latex-inflight
+            (list 11 (float-time) 1 nil
+                  (list (cons 1 (cons (cons "x" nil) (list 1))))))
+      (dsh-bridge-extras--latex-settle
+       11 200
+       (json-encode
+        '((items . (((id . 1) (ok . t) (svg . "<first/>") (viewBox . (0 0 1 1)))
+                    ((id . 1) (ok . t) (svg . "<second/>") (viewBox . (0 0 1 1))))))))
+      (should (equal (plist-get (dsh-bridge-extras--latex-cached "x" nil) :svg)
+                     "<first/>"))
+      (should-not warnings))))
+
+(ert-deftest dsh-bridge-extras-latex-settle-rejects-oversized-results ()
+  "A reply over the body cap, or an SVG over the item cap, is refused."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      ;; The body bound is checked before any JSON parsing.
+      (setq dsh-bridge-extras--latex-inflight
+            (list 12 (float-time) 1 nil
+                  (list (cons 1 (cons (cons "huge" nil) (list 1))))))
+      (dsh-bridge-extras--latex-settle
+       12 200
+       (make-string (1+ dsh-bridge-extras--latex-max-response-bytes) ?x))
+      (should-not (dsh-bridge-extras--latex-cached "huge" nil))
+      (should (= (length warnings) 1)))
+    (dsh-bridge-extras-tests--latex-reset)
+    (setq warnings nil)
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      (setq dsh-bridge-extras--latex-inflight
+            (list 13 (float-time) 1 nil
+                  (list (cons 1 (cons (cons "big" nil) (list 1))))))
+      (dsh-bridge-extras--latex-settle
+       13 200
+       (json-encode
+        `((items . (((id . 1) (ok . t)
+                     (svg . ,(make-string
+                              (1+ dsh-bridge-extras--latex-max-svg-bytes) ?x))
+                     (viewBox . (0 0 1 1))))))))
+      (should-not (dsh-bridge-extras--latex-cached "big" nil))
+      (should (= (length warnings) 1)))))
+
+(ert-deftest dsh-bridge-extras-latex-post-settles-once ()
+  "A timeout cancels the URL process and a late reply is ignored."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((settles nil) (timeout-fn nil) (url-callback nil)
+        (process (make-pipe-process :name "latex-test" :noquery t))
+        (buffer (generate-new-buffer " *latex-response*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'url-retrieve)
+                   (lambda (_url callback &rest _)
+                     (setq url-callback callback)
+                     process))
+                  ((symbol-function 'run-at-time)
+                   (lambda (_delay _repeat function)
+                     (setq timeout-fn function)
+                     (timer-create))))
+          (dsh-bridge-extras--latex-post
+           '((items . nil)) 8
+           (lambda (status body) (push (cons status body) settles)))
+          (should-not settles)
+          (funcall timeout-fn)
+          (should (equal settles '((nil))))
+          (should-not (process-live-p process))
+          (with-current-buffer buffer
+            (setq-local url-http-response-status 200)
+            (insert "HTTP/1.1 200 OK\r\n\r\n{\"items\":[]}")
+            (funcall url-callback nil))
+          (should (equal settles '((nil)))))
+      (when (process-live-p process) (delete-process process))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest dsh-bridge-extras-latex-post-does-not-mark-404-unreachable ()
+  "A missing math route is not the whole bridge being unreachable."
+  (dsh-bridge-extras-tests--latex-reset)
+  (dolist (case '((404 . 0) (401 . 1)))
+    (let ((status (car case))
+          (expected (cdr case))
+          (noted 0)
+          (settles nil)
+          (url-callback nil)
+          (buffer (generate-new-buffer " *latex-response*")))
+      (unwind-protect
+          (cl-letf (((symbol-function 'url-retrieve)
+                     (lambda (_url callback &rest _)
+                       (setq url-callback callback)
+                       'fake-process))
+                    ((symbol-function 'run-at-time)
+                     (lambda (&rest _) (timer-create)))
+                    ((symbol-function 'dsh-bridge--note-request-failure)
+                     (lambda () (cl-incf noted))))
+            (dsh-bridge-extras--latex-post
+             '((items . nil)) 8
+             (lambda (s _body) (push s settles)))
+            (with-current-buffer buffer
+              (setq-local url-http-response-status status)
+              (insert (format "HTTP/1.1 %s X\r\n\r\n{\"error\":\"no\"}" status))
+              (funcall url-callback nil))
+            (should (= noted expected))
+            (should (equal settles (list status))))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest dsh-bridge-extras-latex-429-retries-are-bounded ()
+  "A 429 retries a bounded number of times, then leaves source."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((retry-fn nil) (posts 0) (warnings nil))
+    (cl-letf (((symbol-function 'run-at-time)
+               (lambda (_delay _repeat function)
+                 (setq retry-fn function)
+                 (timer-create)))
+              ((symbol-function 'dsh-bridge-extras--latex-post)
+               (lambda (&rest _) (cl-incf posts)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore)
+              ((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (setq dsh-bridge-extras--latex-inflight (list 1 (float-time) 1 nil nil))
+      (dsh-bridge-extras--latex-settle 1 429 nil)
+      (should (= (nth 2 dsh-bridge-extras--latex-inflight) 2))
+      (funcall retry-fn)
+      (should (= posts 1))
+      (dsh-bridge-extras--latex-settle 1 429 nil)
+      (funcall retry-fn)
+      (should (= posts 2))
+      (dsh-bridge-extras--latex-settle 1 429 nil)
+      (should-not dsh-bridge-extras--latex-inflight)
+      (should (= (length warnings) 1))
+      ;; A batch whose deadline has already passed is not retried.
+      (dsh-bridge-extras-tests--latex-reset)
+      (setq warnings nil)
+      (let ((dsh-bridge-extras-latex-timeout 0.1))
+        (setq dsh-bridge-extras--latex-inflight
+              (list 2 (- (float-time) 1) 1 nil nil))
+        (dsh-bridge-extras--latex-settle 2 429 nil)
+        ;; The deadline is checked when the backoff timer fires.
+        (funcall retry-fn)
+        (should-not dsh-bridge-extras--latex-inflight)
+        (should (= (length warnings) 1))
+        (should (= posts 2))))))
+
+(ert-deftest dsh-bridge-extras-latex-warns-once ()
+  "Repeated rendering problems produce one warning per session."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (dsh-bridge-extras--latex-warn-once "first")
+      (dsh-bridge-extras--latex-warn-once "second")
+      (should (= (length warnings) 1)))))
+
+(ert-deftest dsh-bridge-extras-latex-cache-evicts ()
+  "The cache honors its count and byte bounds and evicts the oldest."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((dsh-bridge-extras-latex-cache-size 2)
+        (dsh-bridge-extras-latex-cache-bytes 1000))
+    (dsh-bridge-extras--latex-cache-put (cons "a" nil) "<a/>" '(0 0 1 1))
+    (dsh-bridge-extras--latex-cache-put (cons "b" nil) "<b/>" '(0 0 1 1))
+    (dsh-bridge-extras--latex-cache-put (cons "c" nil) "<c/>" '(0 0 1 1))
+    (should (= (hash-table-count dsh-bridge-extras--latex-cache) 2))
+    (should-not (dsh-bridge-extras--latex-cached "a" nil))
+    (should (dsh-bridge-extras--latex-cached "c" nil)))
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((dsh-bridge-extras-latex-cache-bytes 5))
+    (dsh-bridge-extras--latex-cache-put (cons "big" nil) "<big/>" '(0 0 1 1))
+    (should-not (dsh-bridge-extras--latex-cached "big" nil))
+    (should (= dsh-bridge-extras--latex-cache-bytes-used 0))))
+
+(ert-deftest dsh-bridge-extras-latex-rebuild-prunes-pending ()
+  "Killing a view drops its queued equations instead of sending them."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((buffer (generate-new-buffer " *latex prune*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (dsh-bridge-extras-tests--latex-fill "a \\(x\\) b \\(y\\)")
+            (should (= (length dsh-bridge-extras--latex-queue) 2)))
+          (kill-buffer buffer)
+          (should-not dsh-bridge-extras--latex-queue)
+          (should (= dsh-bridge-extras--latex-queue-bytes 0)))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest dsh-bridge-extras-latex-batch-is-capped ()
+  "Only one host batch is sent at a time; the rest stays queued."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((posts nil) (texts nil))
+    (dotimes (index 51)
+      (push (format "\\(x_{%d}\\)" index) texts))
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-post)
+               (lambda (payload _timeout callback)
+                 (push (cons payload callback) posts)))
+              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+      (with-temp-buffer
+        (dsh-bridge-extras-tests--latex-fill
+         (mapconcat #'identity (nreverse texts) " "))
+        (should (= (length dsh-bridge-extras--latex-queue) 51))
+        (dsh-bridge-extras--latex-flush)
+        (should (= (length posts) 1))
+        (should (= (length (alist-get 'items (car (car posts)))) 50))
+        (should (= (length dsh-bridge-extras--latex-queue) 1))))))
 
 ;;; dsh-bridge-extras-tests.el ends here

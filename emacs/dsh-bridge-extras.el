@@ -59,6 +59,23 @@ fontification, rather than being truncated or dropped."
   :type 'natnum
   :group 'dsh-bridge-extras)
 
+(defcustom dsh-bridge-extras-latex-timeout 8
+  "Seconds one LaTeX render batch may take, including retries.
+The host's worker deadline is shorter, so a host timeout is normally
+reported before this client deadline expires."
+  :type 'number
+  :group 'dsh-bridge-extras)
+
+(defcustom dsh-bridge-extras-latex-cache-size 512
+  "Maximum rendered LaTeX results kept in memory, by count."
+  :type 'natnum
+  :group 'dsh-bridge-extras)
+
+(defcustom dsh-bridge-extras-latex-cache-bytes (* 16 1024 1024)
+  "Maximum bytes of rendered LaTeX SVG kept in memory."
+  :type 'natnum
+  :group 'dsh-bridge-extras)
+
 (defface dsh-bridge-extras-heading-face
   '((t :inherit font-lock-keyword-face))
   "Face for the inspector's title line."
@@ -817,6 +834,66 @@ IDs are never reused, so a stale response cannot match a rebuilt span.")
 (defvar dsh-bridge-extras--latex-registry (make-hash-table :test #'eql)
   "Map a live span's ID to (OVERLAY . PLIST).")
 
+(defconst dsh-bridge-extras--latex-batch-delay 0.05
+  "Idle delay before a queued render batch is sent.")
+
+(defconst dsh-bridge-extras--latex-max-batch 50
+  "Most equations sent in one request; the host refuses more.")
+
+(defconst dsh-bridge-extras--latex-max-pending 500
+  "Most spans that may wait for rendering.
+Beyond this the surplus stays source-only, so a pathological reply cannot
+grow the queue without bound.")
+
+(defconst dsh-bridge-extras--latex-max-pending-bytes (* 1024 1024)
+  "Most TeX bytes that may wait for rendering.")
+
+(defconst dsh-bridge-extras--latex-max-response-bytes (* 4 1024 1024)
+  "Most bytes accepted in one render reply, before JSON parsing.
+Matches the host's serialized-response bound.")
+
+(defconst dsh-bridge-extras--latex-max-svg-bytes (* 1024 1024)
+  "Most bytes accepted for one rendered SVG.
+Matches the host's per-equation bound.")
+
+(defconst dsh-bridge-extras--latex-max-attempts 3
+  "Most times one batch is sent after a 429 response.")
+
+(defconst dsh-bridge-extras--latex-retry-delay 0.25
+  "Seconds of backoff multiplied by the attempt number before a retry.")
+
+(defvar dsh-bridge-extras--latex-queue nil
+  "Pending render work; each element is (KEY . ID) with KEY (TEX . DISPLAY).")
+
+(defvar dsh-bridge-extras--latex-queue-bytes 0
+  "Total TeX bytes currently in `dsh-bridge-extras--latex-queue'.")
+
+(defvar dsh-bridge-extras--latex-timer nil
+  "Timer for the next debounced batch, or nil.")
+
+(defvar dsh-bridge-extras--latex-inflight nil
+  "Nil, or (SERIAL START ATTEMPTS PAYLOAD MAP) for the batch on the wire.
+MAP maps each request ID to its (KEY . IDS) fan-out cell.")
+
+(defvar dsh-bridge-extras--latex-next-request-id 0
+  "Last request ID handed to the host; never reused.")
+
+(defvar dsh-bridge-extras--latex-next-batch 0
+  "Last batch serial; a reply for an older serial is ignored.")
+
+(defvar dsh-bridge-extras--latex-cache (make-hash-table :test #'equal)
+  "Rendered results keyed by (TEX . DISPLAY).
+Each value is a plist with :svg, :view-box, :bytes, and :serial.")
+
+(defvar dsh-bridge-extras--latex-cache-bytes-used 0
+  "Total bytes of SVG currently in `dsh-bridge-extras--latex-cache'.")
+
+(defvar dsh-bridge-extras--latex-cache-serial 0
+  "Insertion counter used to evict the oldest cached result.")
+
+(defvar dsh-bridge-extras--latex-warned nil
+  "Non-nil once a LaTeX rendering problem has been reported this session.")
+
 (defvar-keymap dsh-bridge-extras--latex-keymap
   :doc "Keymap on a DSH-View LaTeX span overlay."
   "C-c C-w" #'dsh-bridge-extras-latex-copy-source)
@@ -826,7 +903,8 @@ IDs are never reused, so a stale response cannot match a rebuilt span.")
 START and END delimit the just-inserted reply segment; each RECORD's BEG
 and END are offsets into it.  Each span gets a
 `dsh-bridge--latex-property' plist and one overlay with `help-echo',
-`mouse-face', and the copy-source keymap.  The buffer text is not changed.
+`mouse-face', and the copy-source keymap.  Renderable spans are queued for
+the host renderer; the buffer text is not changed.
 
 On failure, signal `dsh-bridge-extras-latex-error' after removing any
 properties and overlays already added."
@@ -873,12 +951,15 @@ properties and overlays already added."
                 ;; registering them would only retain their state.
                 (when (nth 4 record)
                   (puthash id (cons overlay plist)
-                           dsh-bridge-extras--latex-registry))))
+                           dsh-bridge-extras--latex-registry)
+                  (dsh-bridge-extras--latex-enqueue
+                   (nth 3 record) (nth 2 record) id))))
             t)
         (error
          (dolist (entry created)
            (remhash (car entry) dsh-bridge-extras--latex-registry)
-           (delete-overlay (cdr entry)))
+           (delete-overlay (cdr entry))
+           (dsh-bridge-extras--latex-dequeue (car entry)))
          (dolist (span spans)
            (remove-text-properties
             (nth 0 span) (nth 1 span)
@@ -906,13 +987,361 @@ whose overlays have already died are dropped as well."
                  (push id doomed)))
              dsh-bridge-extras--latex-registry)
     (dolist (id doomed)
-      (remhash id dsh-bridge-extras--latex-registry))))
+      (remhash id dsh-bridge-extras--latex-registry)))
+  ;; A rebuilt view's queued spans are dead: drop them before they can be
+  ;; sent, so repeated rebuilds cannot grow the pending queue.
+  (dsh-bridge-extras--latex-prune-queue))
 
 (defun dsh-bridge-extras--latex-reap-buffer ()
   "Reap the current buffer's LaTeX spans; for `kill-buffer-hook'."
   (condition-case nil
       (dsh-bridge-extras-latex-reap (current-buffer))
     (error nil)))
+
+;; Rendering
+
+;; Annotation finds spans; this section turns them into bounded host
+;; requests.  One batch is on the wire at a time, identical (TEX DISPLAY)
+;; pairs are requested once and fanned out to every span that wants them, and
+;; a successful result is kept in a byte- and count-bounded cache.  A
+;; transport failure, timeout, or malformed reply leaves the source visible
+;; and warns at most once per session: one message per equation would be
+;; worse than the fallback it reports.
+
+(defun dsh-bridge-extras--latex-warn-once (format-string &rest args)
+  "Report a LaTeX rendering problem once per Emacs session.
+FORMAT-STRING and ARGS build the message."
+  (unless dsh-bridge-extras--latex-warned
+    (setq dsh-bridge-extras--latex-warned t)
+    (display-warning 'dsh-bridge-extras
+                     (apply #'format format-string args) :warning)))
+
+(defun dsh-bridge-extras--latex-cached (tex display)
+  "Return the cached render plist for TEX and DISPLAY, or nil."
+  (gethash (cons tex display) dsh-bridge-extras--latex-cache))
+
+(defun dsh-bridge-extras--latex-enqueue (tex display id)
+  "Queue span ID's TEX/DISPLAY equation for rendering.
+Respect the pending count and byte caps: a span beyond them stays
+source-only and is reported once per session."
+  (let ((bytes (string-bytes tex)))
+    (cond
+     ((or (>= (length dsh-bridge-extras--latex-queue)
+              dsh-bridge-extras--latex-max-pending)
+          (> (+ dsh-bridge-extras--latex-queue-bytes bytes)
+             dsh-bridge-extras--latex-max-pending-bytes))
+      (dsh-bridge-extras--latex-warn-once
+       "LaTeX rendering queue is full; some equations stay as source"))
+     (t
+      (setq dsh-bridge-extras--latex-queue
+            (nconc dsh-bridge-extras--latex-queue
+                   (list (cons (cons tex display) id))))
+      (setq dsh-bridge-extras--latex-queue-bytes
+            (+ dsh-bridge-extras--latex-queue-bytes bytes))
+      (dsh-bridge-extras--latex-schedule)))))
+
+(defun dsh-bridge-extras--latex-dequeue (id)
+  "Drop ID from the pending render queue, if present."
+  (let (kept)
+    (dolist (entry dsh-bridge-extras--latex-queue)
+      (unless (= (cdr entry) id)
+        (push entry kept)))
+    (setq dsh-bridge-extras--latex-queue (nreverse kept)))
+  (dsh-bridge-extras--latex-recount-queue))
+
+(defun dsh-bridge-extras--latex-recount-queue ()
+  "Recompute `dsh-bridge-extras--latex-queue-bytes' after a queue edit."
+  (let ((total 0))
+    (dolist (entry dsh-bridge-extras--latex-queue)
+      (setq total (+ total (string-bytes (car (car entry))))))
+    (setq dsh-bridge-extras--latex-queue-bytes total)))
+
+(defun dsh-bridge-extras--latex-prune-queue ()
+  "Drop queued spans whose overlay no longer exists.
+Called when a DSH-View buffer is rebuilt or killed, so repeated rebuilds
+cannot accumulate work for equations that are no longer on screen."
+  (let (kept)
+    (dolist (entry dsh-bridge-extras--latex-queue)
+      (when (dsh-bridge-extras--latex-live-span (cdr entry))
+        (push entry kept)))
+    (setq dsh-bridge-extras--latex-queue (nreverse kept)))
+  (dsh-bridge-extras--latex-recount-queue)
+  (when (and dsh-bridge-extras--latex-timer
+             (null dsh-bridge-extras--latex-queue)
+             (null dsh-bridge-extras--latex-inflight))
+    (cancel-timer dsh-bridge-extras--latex-timer)
+    (setq dsh-bridge-extras--latex-timer nil)))
+
+(defun dsh-bridge-extras--latex-schedule ()
+  "Arrange a batch once the queue has been idle for the debounce delay."
+  (unless (or dsh-bridge-extras--latex-timer
+              dsh-bridge-extras--latex-inflight
+              (null dsh-bridge-extras--latex-queue))
+    (setq dsh-bridge-extras--latex-timer
+          (run-at-time dsh-bridge-extras--latex-batch-delay nil
+                       #'dsh-bridge-extras--latex-flush))))
+
+(defun dsh-bridge-extras--latex-flush ()
+  "Send the queued equations, deduplicated and capped to one host batch."
+  (setq dsh-bridge-extras--latex-timer nil)
+  (when (and (not dsh-bridge-extras--latex-inflight)
+             dsh-bridge-extras--latex-queue)
+    (let ((entries dsh-bridge-extras--latex-queue)
+          (groups nil) (order nil) (deferred nil) (full nil))
+      (setq dsh-bridge-extras--latex-queue nil
+            dsh-bridge-extras--latex-queue-bytes 0)
+      (dolist (entry entries)
+        (let ((key (car entry))
+              (id (cdr entry)))
+          (cond
+           ;; A reaped span has nothing left to show.
+           ((not (dsh-bridge-extras--latex-live-span id)) nil)
+           ;; Already rendered: a rebuild reuses the cache, not the host.
+           ((dsh-bridge-extras--latex-cached (car key) (cdr key)) nil)
+           (full (push entry deferred))
+           (t
+            (let ((cell (assoc key groups)))
+              (if cell
+                  (setcdr cell (cons id (cdr cell)))
+                (push (cons key (list id)) groups)
+                (push key order)
+                (when (>= (length order) dsh-bridge-extras--latex-max-batch)
+                  (setq full t))))))))
+      (setq dsh-bridge-extras--latex-queue (nreverse deferred))
+      (dsh-bridge-extras--latex-recount-queue)
+      (if (null groups)
+          (dsh-bridge-extras--latex-schedule)
+        (dsh-bridge-extras--latex-send (nreverse groups))))))
+
+(defun dsh-bridge-extras--latex-send (groups)
+  "Send GROUPS, a list of (KEY . IDS), as one render batch."
+  (setq dsh-bridge-extras--latex-next-batch
+        (1+ dsh-bridge-extras--latex-next-batch))
+  (let ((serial dsh-bridge-extras--latex-next-batch)
+        (map nil) (items nil))
+    (dolist (cell groups)
+      (setq dsh-bridge-extras--latex-next-request-id
+            (1+ dsh-bridge-extras--latex-next-request-id))
+      (let ((request-id dsh-bridge-extras--latex-next-request-id))
+        (push (cons request-id cell) map)
+        (push `((id . ,request-id)
+                (tex . ,(car (car cell)))
+                (display . ,(if (cdr (car cell)) t json-false)))
+              items)))
+    (let ((payload `((items . ,(nreverse items)))))
+      (setq dsh-bridge-extras--latex-inflight
+            (list serial (float-time) 1 payload (nreverse map)))
+      (dsh-bridge-extras--latex-post
+       payload dsh-bridge-extras-latex-timeout
+       (lambda (status body)
+         (dsh-bridge-extras--latex-settle serial status body))))))
+
+(defun dsh-bridge-extras--latex-remaining ()
+  "Seconds left before the in-flight batch's overall deadline."
+  (if (null dsh-bridge-extras--latex-inflight)
+      0
+    (max 0 (- dsh-bridge-extras-latex-timeout
+              (- (float-time)
+                 (nth 1 dsh-bridge-extras--latex-inflight))))))
+
+(defun dsh-bridge-extras--latex-post (payload timeout callback)
+  "POST PAYLOAD to the LaTeX route with TIMEOUT seconds.
+CALLBACK receives (HTTP-STATUS BODY) exactly once; STATUS is nil on a
+transport failure or when TIMEOUT expires.  The URL process is deleted on
+timeout, so a slow render cannot hold the connection open.  A 404 does not
+mark the bridge unreachable: an older installed plugin may simply not carry
+the route."
+  (let* ((url-request-method "POST")
+         (url-request-data (encode-coding-string (json-encode payload) 'utf-8))
+         (url-request-extra-headers (dsh-bridge--extra-headers payload))
+         (settled nil)
+         (timer nil)
+         (process nil)
+         (settle nil))
+    ;; A self-referential lexical closure keeps the one-shot settlement in
+    ;; one place without a local function macro.
+    (setq settle
+          (lambda (status body)
+            (unless settled
+              (setq settled t)
+              (when (timerp timer) (cancel-timer timer))
+              (funcall callback status body))))
+    (setq timer
+          (run-at-time timeout nil
+                       (lambda ()
+                         (funcall settle nil nil)
+                         (when (process-live-p process)
+                           (delete-process process)))))
+    (condition-case nil
+        (setq process
+              (url-retrieve
+               (concat dsh-bridge-url "/latex/render")
+               (lambda (_status)
+                 (let ((buffer (current-buffer)))
+                   (unwind-protect
+                       (pcase-let ((`(,http-status . ,body)
+                                    (dsh-bridge--parse-response buffer)))
+                         (when (eq http-status 401)
+                           (dsh-bridge--note-request-failure))
+                         (funcall settle http-status body))
+                     (kill-buffer buffer))))
+               nil t))
+      (error (funcall settle nil nil)))
+    (when (null process)
+      (funcall settle nil nil))))
+
+(defun dsh-bridge-extras--latex-retry ()
+  "Resend the in-flight batch after a 429, within its deadline."
+  (when dsh-bridge-extras--latex-inflight
+    (let* ((state dsh-bridge-extras--latex-inflight)
+           (remaining (dsh-bridge-extras--latex-remaining)))
+      (if (< remaining 0.5)
+          (progn
+            (setq dsh-bridge-extras--latex-inflight nil)
+            (dsh-bridge-extras--latex-warn-once
+             "LaTeX renderer is busy; equations stay as source")
+            (dsh-bridge-extras--latex-schedule))
+        (dsh-bridge-extras--latex-post
+         (nth 3 state) remaining
+         (lambda (status body)
+           (dsh-bridge-extras--latex-settle (car state) status body)))))))
+
+(defun dsh-bridge-extras--latex-settle (serial status body)
+  "Handle the reply to batch SERIAL with HTTP STATUS and BODY."
+  (when (and dsh-bridge-extras--latex-inflight
+             (= serial (car dsh-bridge-extras--latex-inflight)))
+    (let ((state dsh-bridge-extras--latex-inflight))
+      (cond
+       ((eq status 429)
+        (if (< (nth 2 state) dsh-bridge-extras--latex-max-attempts)
+            (progn
+              (setq dsh-bridge-extras--latex-inflight
+                    (list serial (nth 1 state) (1+ (nth 2 state))
+                          (nth 3 state) (nth 4 state)))
+              (run-at-time (* dsh-bridge-extras--latex-retry-delay
+                              (nth 2 state))
+                           nil #'dsh-bridge-extras--latex-retry))
+          (setq dsh-bridge-extras--latex-inflight nil)
+          (dsh-bridge-extras--latex-warn-once
+           "LaTeX renderer is busy; equations stay as source")
+          (dsh-bridge-extras--latex-schedule)))
+       ((not (eq status 200))
+        (setq dsh-bridge-extras--latex-inflight nil)
+        (dsh-bridge-extras--latex-warn-once
+         "LaTeX rendering is unavailable%s; equations stay as source"
+         (if status (format " (HTTP %s)" status) ""))
+        (dsh-bridge-extras--latex-schedule))
+       (t
+        (let ((results
+               (when (and (stringp body)
+                          (<= (string-bytes body)
+                              dsh-bridge-extras--latex-max-response-bytes))
+                 (dsh-bridge-extras--latex-parse-response body))))
+          (setq dsh-bridge-extras--latex-inflight nil)
+          (if results
+              (dsh-bridge-extras--latex-cache-results (nth 4 state) results)
+            (dsh-bridge-extras--latex-warn-once
+             "LaTeX renderer returned an invalid or oversized response"))
+          (dsh-bridge-extras--latex-schedule)))))))
+
+(defun dsh-bridge-extras--latex-all-numbers-p (values)
+  "Whether every element of VALUES is a number."
+  (let ((ok t))
+    (dolist (value values)
+      (unless (numberp value) (setq ok nil)))
+    ok))
+
+(defun dsh-bridge-extras--latex-parse-response (body)
+  "Parse BODY into an alist of request ID to result, or nil if malformed.
+A repeated result ID is ignored after its first occurrence."
+  (let ((parsed (condition-case nil
+                    (json-parse-string body :object-type 'alist
+                                       :array-type 'list
+                                       :null-object nil :false-object nil)
+                  (error nil))))
+    (when (and (listp parsed) (listp (alist-get 'items parsed)))
+      (let ((problem nil) (results nil) (seen nil))
+        (dolist (item (alist-get 'items parsed))
+          (let ((id (alist-get 'id item))
+                (ok (alist-get 'ok item))
+                (svg (alist-get 'svg item))
+                (view-box (alist-get 'viewBox item)))
+            (cond
+             ((not (and (integerp id) (>= id 0))) (setq problem t))
+             ((eq ok t)
+              (unless (and (stringp svg)
+                           (<= (string-bytes svg)
+                               dsh-bridge-extras--latex-max-svg-bytes)
+                           (listp view-box)
+                           (= (length view-box) 4)
+                           (dsh-bridge-extras--latex-all-numbers-p view-box))
+                (setq problem t)))
+             ;; JSON false decodes to nil; any other value is malformed.
+             ((not (null ok)) (setq problem t))))
+          (let ((id (alist-get 'id item)))
+            (unless (or problem (memql id seen))
+              (push id seen)
+              (push (cons id item) results))))
+        (unless problem (nreverse results))))))
+
+(defun dsh-bridge-extras--latex-cache-results (map results)
+  "Cache successful RESULTS (request ID . item) using MAP's fan-out."
+  (dolist (pair results)
+    (let ((fanout (cdr (assq (car pair) map))))
+      (when (and fanout (eq (alist-get 'ok (cdr pair)) t))
+        (dsh-bridge-extras--latex-cache-put
+         (car fanout)
+         (alist-get 'svg (cdr pair))
+         (alist-get 'viewBox (cdr pair)))))))
+
+(defun dsh-bridge-extras--latex-cache-put (key svg view-box)
+  "Cache SVG and VIEW-BOX for KEY, within the cache bounds.
+A single result larger than the byte bound is not cached."
+  (let ((bytes (string-bytes svg)))
+    (when (<= bytes dsh-bridge-extras-latex-cache-bytes)
+      (let ((old (gethash key dsh-bridge-extras--latex-cache)))
+        (when old
+          (setq dsh-bridge-extras--latex-cache-bytes-used
+                (- dsh-bridge-extras--latex-cache-bytes-used
+                   (plist-get old :bytes)))
+          (remhash key dsh-bridge-extras--latex-cache)))
+      (setq dsh-bridge-extras--latex-cache-serial
+            (1+ dsh-bridge-extras--latex-cache-serial))
+      (puthash key
+               (list :svg svg :view-box view-box :bytes bytes
+                     :serial dsh-bridge-extras--latex-cache-serial)
+               dsh-bridge-extras--latex-cache)
+      (setq dsh-bridge-extras--latex-cache-bytes-used
+            (+ dsh-bridge-extras--latex-cache-bytes-used bytes))
+      (dsh-bridge-extras--latex-cache-trim))))
+
+(defun dsh-bridge-extras--latex-cache-trim ()
+  "Evict the oldest cached results until both cache bounds hold."
+  (while (and (or (> (hash-table-count dsh-bridge-extras--latex-cache)
+                     dsh-bridge-extras-latex-cache-size)
+                  (> dsh-bridge-extras--latex-cache-bytes-used
+                     dsh-bridge-extras-latex-cache-bytes))
+              (> (hash-table-count dsh-bridge-extras--latex-cache) 0))
+    (let ((oldest nil) (oldest-serial nil))
+      (maphash (lambda (key value)
+                 (let ((serial (plist-get value :serial)))
+                   (when (or (null oldest-serial) (< serial oldest-serial))
+                     (setq oldest key oldest-serial serial))))
+               dsh-bridge-extras--latex-cache)
+      (let ((value (gethash oldest dsh-bridge-extras--latex-cache)))
+        (remhash oldest dsh-bridge-extras--latex-cache)
+        (setq dsh-bridge-extras--latex-cache-bytes-used
+              (- dsh-bridge-extras--latex-cache-bytes-used
+                 (plist-get value :bytes)))))))
+
+(defun dsh-bridge-extras-latex-clear-cache ()
+  "Discard every cached LaTeX render.
+The next view rebuild or render request asks the host again."
+  (interactive)
+  (clrhash dsh-bridge-extras--latex-cache)
+  (setq dsh-bridge-extras--latex-cache-bytes-used 0
+        dsh-bridge-extras--latex-cache-serial 0)
+  (message "Cleared the LaTeX render cache"))
 
 (defun dsh-bridge-extras--latex-live-span (id)
   "Return the (OVERLAY . PLIST) cell for live span ID, or nil.

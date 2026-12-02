@@ -357,6 +357,16 @@ the only place in this package that spawns a process.  Clicking it
 runs Emacs in batch mode, with fixed arguments, to install the
 bundled `dsh-bridge` Emacs library via the [Emacs packaging system](https://www.gnu.org/software/emacs/manual/html_node/emacs/Packages.html).
 
+LaTeX equations in DSH-View are rendered by a worker thread inside the
+plugin, started on the first render request and disposed when the plugin
+reloads.  The worker receives only a bounded JSON batch of TeX from Emacs
+over loopback — never a session, a filesystem path, or a shell — and the
+route resolves no session.  A batch is at most 50 equations, 4,000
+characters of TeX per equation, 1 MiB of SVG per equation, and 4 MiB for the
+serialized reply; a batch that overruns its five-second worker deadline is
+terminated and recreated.  The route needs the same bearer token as every
+other route.
+
 ## License
 
 This software is released under the terms of the GNU General Public
