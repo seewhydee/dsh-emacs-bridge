@@ -76,6 +76,13 @@ reported before this client deadline expires."
   :type 'natnum
   :group 'dsh-bridge-extras)
 
+(defcustom dsh-bridge-extras-latex-scale 1.0
+  "Scale factor applied to rendered LaTeX images.
+`g' in DSH-View rebuilds the images after a change; a change is not
+applied to images already on screen until then."
+  :type 'number
+  :group 'dsh-bridge-extras)
+
 (defface dsh-bridge-extras-heading-face
   '((t :inherit font-lock-keyword-face))
   "Face for the inspector's title line."
@@ -411,14 +418,13 @@ Text over the byte/line bounds is returned unfontified, never truncated."
           (> (dsh-bridge-extras--line-count text)
              dsh-bridge-extras-markdown-line-limit))
       nil
-    (condition-case nil
-        (with-temp-buffer
-          (insert text)
-          (delay-mode-hooks
-            (if (fboundp 'gfm-mode) (gfm-mode) (markdown-mode)))
-          (font-lock-ensure)
-          (dsh-bridge-extras--whitelisted-properties (buffer-string)))
-      (error nil))))
+    (ignore-errors
+      (with-temp-buffer
+        (insert text)
+        (delay-mode-hooks
+          (if (fboundp 'gfm-mode) (gfm-mode) (markdown-mode)))
+        (font-lock-ensure)
+        (dsh-bridge-extras--whitelisted-properties (buffer-string))))))
 
 (defun dsh-bridge-extras--insert-markdown (text)
   "Insert reasoning TEXT, Markdown-fontified when available."
@@ -428,13 +434,12 @@ Text over the byte/line bounds is returned unfontified, never truncated."
 
 (defun dsh-bridge-extras--pretty-json (text)
   "Return TEXT pretty-printed as JSON, or nil when it is not valid JSON."
-  (condition-case nil
-      (with-temp-buffer
-        (insert text)
-        (json-pretty-print-buffer)
-        (let ((pretty (buffer-string)))
-          (unless (string= (string-trim pretty) (string-trim text)) pretty)))
-    (error nil)))
+  (ignore-errors
+    (with-temp-buffer
+      (insert text)
+      (json-pretty-print-buffer)
+      (let ((pretty (buffer-string)))
+        (unless (string= (string-trim pretty) (string-trim text)) pretty)))))
 
 (defun dsh-bridge-extras--insert-json (text)
   "Insert arguments TEXT, pretty-printed when valid JSON."
@@ -856,6 +861,24 @@ Matches the host's serialized-response bound.")
   "Most bytes accepted for one rendered SVG.
 Matches the host's per-equation bound.")
 
+(defconst dsh-bridge-extras--latex-max-image-px 10000
+  "Largest pixel width or height accepted for a rendered image.")
+
+(defconst dsh-bridge-extras--latex-max-geometry 1000000
+  "Largest absolute SVG geometry value accepted, in 1/1000 em.")
+
+(defconst dsh-bridge-extras--latex-svg-elements
+  '("svg" "defs" "g" "path" "rect" "use" "text")
+  "Elements accepted in a rendered SVG.")
+
+(defconst dsh-bridge-extras--latex-svg-attributes
+  '("xmlns" "xmlns:xlink" "viewBox" "width" "height" "id" "d" "fill"
+    "stroke" "stroke-width" "transform" "x" "y" "href" "xlink:href"
+    "font-family" "font-size" "font-style" "font-weight" "fill-rule"
+    "clip-rule" "fill-opacity" "stroke-opacity" "stroke-linecap"
+    "stroke-linejoin" "stroke-miterlimit")
+  "Attributes accepted in a rendered SVG.")
+
 (defconst dsh-bridge-extras--latex-max-attempts 3
   "Most times one batch is sent after a 429 response.")
 
@@ -890,6 +913,16 @@ Each value is a plist with :svg, :view-box, :bytes, and :serial.")
 
 (defvar dsh-bridge-extras--latex-cache-serial 0
   "Insertion counter used to evict the oldest cached result.")
+
+(defvar dsh-bridge-extras--latex-image-cache (make-hash-table :test #'equal)
+  "Rendered image specs keyed by (TEX DISPLAY EM FG).
+Each value is a plist with :image, :bytes, and :serial.")
+
+(defvar dsh-bridge-extras--latex-image-cache-bytes-used 0
+  "Total estimated bytes of images in `dsh-bridge-extras--latex-image-cache'.")
+
+(defvar dsh-bridge-extras--latex-image-cache-serial 0
+  "Insertion counter used to evict the oldest cached image.")
 
 (defvar dsh-bridge-extras--latex-warned nil
   "Non-nil once a LaTeX rendering problem has been reported this session.")
@@ -952,8 +985,13 @@ properties and overlays already added."
                 (when (nth 4 record)
                   (puthash id (cons overlay plist)
                            dsh-bridge-extras--latex-registry)
-                  (dsh-bridge-extras--latex-enqueue
-                   (nth 3 record) (nth 2 record) id))))
+                  ;; Do not request work the display cannot show; the span
+                  ;; keeps its source and tooltip.
+                  (when (dsh-bridge-extras--latex-display-supported-p)
+                    (dsh-bridge-extras--latex-enqueue
+                     (nth 3 record) (nth 2 record) id)))))
+            (dolist (entry created)
+              (dsh-bridge-extras--latex-apply-cached (car entry)))
             t)
         (error
          (dolist (entry created)
@@ -994,9 +1032,8 @@ whose overlays have already died are dropped as well."
 
 (defun dsh-bridge-extras--latex-reap-buffer ()
   "Reap the current buffer's LaTeX spans; for `kill-buffer-hook'."
-  (condition-case nil
-      (dsh-bridge-extras-latex-reap (current-buffer))
-    (error nil)))
+  (ignore-errors
+    (dsh-bridge-extras-latex-reap (current-buffer))))
 
 ;; Rendering
 
@@ -1244,21 +1281,13 @@ the route."
              "LaTeX renderer returned an invalid or oversized response"))
           (dsh-bridge-extras--latex-schedule)))))))
 
-(defun dsh-bridge-extras--latex-all-numbers-p (values)
-  "Whether every element of VALUES is a number."
-  (let ((ok t))
-    (dolist (value values)
-      (unless (numberp value) (setq ok nil)))
-    ok))
-
 (defun dsh-bridge-extras--latex-parse-response (body)
   "Parse BODY into an alist of request ID to result, or nil if malformed.
 A repeated result ID is ignored after its first occurrence."
-  (let ((parsed (condition-case nil
-                    (json-parse-string body :object-type 'alist
-                                       :array-type 'list
-                                       :null-object nil :false-object nil)
-                  (error nil))))
+  (let ((parsed (ignore-errors
+                  (json-parse-string body :object-type 'alist
+                                     :array-type 'list
+                                     :null-object nil :false-object nil))))
     (when (and (listp parsed) (listp (alist-get 'items parsed)))
       (let ((problem nil) (results nil) (seen nil))
         (dolist (item (alist-get 'items parsed))
@@ -1292,7 +1321,9 @@ A repeated result ID is ignored after its first occurrence."
         (dsh-bridge-extras--latex-cache-put
          (car fanout)
          (alist-get 'svg (cdr pair))
-         (alist-get 'viewBox (cdr pair)))))))
+         (alist-get 'viewBox (cdr pair)))
+        (dolist (id (cdr fanout))
+          (dsh-bridge-extras--latex-apply-cached id))))))
 
 (defun dsh-bridge-extras--latex-cache-put (key svg view-box)
   "Cache SVG and VIEW-BOX for KEY, within the cache bounds.
@@ -1339,9 +1370,314 @@ A single result larger than the byte bound is not cached."
 The next view rebuild or render request asks the host again."
   (interactive)
   (clrhash dsh-bridge-extras--latex-cache)
+  (clrhash dsh-bridge-extras--latex-image-cache)
   (setq dsh-bridge-extras--latex-cache-bytes-used 0
-        dsh-bridge-extras--latex-cache-serial 0)
+        dsh-bridge-extras--latex-cache-serial 0
+        dsh-bridge-extras--latex-image-cache-bytes-used 0
+        dsh-bridge-extras--latex-image-cache-serial 0)
   (message "Cleared the LaTeX render cache"))
+
+(defun dsh-bridge-extras--latex-display-supported-p ()
+  "Whether this Emacs can display SVG images on a graphical display."
+  (and (display-images-p) (image-type-available-p 'svg)))
+
+(defun dsh-bridge-extras--latex-remapped-foreground ()
+  "Return a default foreground colour from the buffer's face remapping."
+  (let ((spec (cdr (assq 'default face-remapping-alist)))
+        (color nil))
+    (cond
+     ((and (consp spec) (keywordp (car spec)))
+      (setq color (plist-get spec :foreground)))
+     ((listp spec)
+      (dolist (item spec)
+        (cond
+         ((and (consp item) (keywordp (car item)))
+          (setq color (or (plist-get item :foreground) color)))
+         ((facep item)
+          (setq color (or (face-attribute item :foreground nil t) color)))))))
+    color))
+
+(defun dsh-bridge-extras--latex-foreground (buffer)
+  "Return the effective default foreground colour for BUFFER.
+Use the frame showing BUFFER when it has one, so a themed frame's colour
+wins over the selected frame's."
+  (with-current-buffer buffer
+    (let* ((window (get-buffer-window buffer t))
+           (frame (and (windowp window) (window-frame window))))
+      (or (dsh-bridge-extras--latex-remapped-foreground)
+          (let ((color (face-attribute 'default :foreground frame t)))
+            (and (stringp color)
+                 (not (equal color "unspecified-fg"))
+                 color))
+          "black"))))
+
+(defun dsh-bridge-extras--latex-em-px (buffer)
+  "Return the default face's pixel height in BUFFER's window.
+Fall back to the selected frame's character height when BUFFER is not
+displayed."
+  (let ((window (get-buffer-window buffer t)))
+    (if (windowp window)
+        (max 1 (window-font-height window 'default))
+      (max 1 (frame-char-height)))))
+
+(defun dsh-bridge-extras--latex-effective-scale ()
+  "Return the configured image scale as a positive float."
+  (let ((scale dsh-bridge-extras-latex-scale))
+    (if (and (numberp scale) (> scale 0))
+        (float scale)
+      1.0)))
+
+(defun dsh-bridge-extras--latex-number-string-p (value)
+  "Whether VALUE is a plain decimal number string."
+  (and (string-match-p
+        "\\`[-+]?\\(?:[0-9]+\\(?:\\.[0-9]*\\)?\\|\\.[0-9]+\\)\\(?:[eE][-+]?[0-9]+\\)?\\'"
+        value)
+       t))
+
+(defun dsh-bridge-extras--latex-all-numbers-p (values)
+  "Whether every element of VALUES is a finite number."
+  (let ((ok t))
+    (dolist (value values)
+      (unless (and (numberp value)
+                   (<= (abs value) dsh-bridge-extras--latex-max-geometry))
+        (setq ok nil)))
+    ok))
+
+(defun dsh-bridge-extras--latex-valid-view-box-p (box)
+  "Whether BOX is a usable [MIN-X MIN-Y WIDTH HEIGHT] viewBox."
+  (and (listp box)
+       (= (length box) 4)
+       (dsh-bridge-extras--latex-all-numbers-p box)
+       (> (nth 2 box) 0)
+       (> (nth 3 box) 0)))
+
+(defun dsh-bridge-extras--latex-svg-view-box (svg)
+  "Return SVG's root viewBox as four numbers, or nil."
+  (let ((case-fold-search nil))
+    (when (string-match "\\`<svg[^>]*\\bviewBox=\"\\([^\"]*\\)\"" svg)
+      (let ((parts (split-string (match-string 1 svg) "[ \t\n,]+" t))
+            (valid t))
+        (dolist (part parts)
+          (unless (dsh-bridge-extras--latex-number-string-p part)
+            (setq valid nil)))
+        (when (and (= (length parts) 4) valid)
+          (mapcar #'string-to-number parts))))))
+
+(defun dsh-bridge-extras--latex-svg-element-count (svg element)
+  "Count opening ELEMENT tags in SVG."
+  (let ((start 0) (count 0)
+        (case-fold-search nil)
+        (regexp (concat "<" (regexp-quote element) "\\b")))
+    (while (string-match regexp svg start)
+      (setq count (1+ count)
+            start (match-end 0)))
+    count))
+
+(defun dsh-bridge-extras--latex-svg-elements-ok-p (svg)
+  "Whether SVG uses only allowed elements."
+  (let ((start 0) (ok t) (case-fold-search nil))
+    (while (and ok
+                (string-match "<\\([a-zA-Z][a-zA-Z0-9:._-]*\\)" svg start))
+      (unless (member (match-string 1 svg)
+                      dsh-bridge-extras--latex-svg-elements)
+        (setq ok nil))
+      (setq start (match-end 0)))
+    ok))
+
+(defun dsh-bridge-extras--latex-svg-attributes-ok-p (svg)
+  "Whether SVG uses only allowed attributes and safe attribute values."
+  (let ((start 0) (ok t) (case-fold-search nil))
+    (while (and ok
+                (string-match
+                 "<\\([a-zA-Z][a-zA-Z0-9:._-]*\\)\\([^>]*\\)>" svg start))
+      (let ((attributes (match-string 2 svg))
+            (position 0)
+            (end (match-end 0)))
+        (while (and ok
+                    (string-match
+                     "\\([a-zA-Z_:][a-zA-Z0-9:._-]*\\)[ \t\n]*=[ \t\n]*\"\\([^\"]*\\)\""
+                     attributes position))
+          (let ((name (match-string 1 attributes))
+                (value (match-string 2 attributes)))
+            (unless (and (member name dsh-bridge-extras--latex-svg-attributes)
+                         (not (let ((case-fold-search t))
+                                (string-match-p
+                                 "url(\\|javascript:\\|expression(" value)))
+                         (or (not (member name '("href" "xlink:href")))
+                             (string-match-p "\\`#[A-Za-z_][A-Za-z0-9_.:-]*\\'" value)))
+              (setq ok nil)))
+          (setq position (match-end 0)))
+        (setq start end)))
+    ok))
+
+(defun dsh-bridge-extras--latex-svg-well-formed-p (svg)
+  "Whether SVG parses as XML when libxml2 support is available."
+  (if (fboundp 'libxml-parse-xml-region)
+      (with-temp-buffer
+        (insert svg)
+        (ignore-errors
+          (not (null (libxml-parse-xml-region (point-min) (point-max))))))
+    t))
+
+(defun dsh-bridge-extras--latex-svg-valid-p (svg)
+  "Whether SVG is a single safe root this client is willing to display."
+  (let ((case-fold-search nil))
+    (and (stringp svg)
+         (<= (string-bytes svg) dsh-bridge-extras--latex-max-svg-bytes)
+         (string-match-p "\\`<svg[ \t\n>]" svg)
+         (string-match-p "</svg>[ \t\n]*\\'" svg)
+         (= (dsh-bridge-extras--latex-svg-element-count svg "svg") 1)
+         (let ((case-fold-search t))
+           (not (string-match-p "<!DOCTYPE\\|<!ENTITY\\|<\\?" svg)))
+         (dsh-bridge-extras--latex-svg-elements-ok-p svg)
+         (dsh-bridge-extras--latex-svg-attributes-ok-p svg)
+         (dsh-bridge-extras--latex-svg-well-formed-p svg)
+         (dsh-bridge-extras--latex-valid-view-box-p
+          (dsh-bridge-extras--latex-svg-view-box svg)))))
+
+(defun dsh-bridge-extras--latex-image-size (view-box em-px)
+  "Return (WIDTH . HEIGHT) in whole pixels for VIEW-BOX at EM-PX."
+  (when (and (dsh-bridge-extras--latex-valid-view-box-p view-box)
+             (numberp em-px)
+             (> em-px 0))
+    (let ((width (round (* (nth 2 view-box) 0.001 em-px)))
+          (height (round (* (nth 3 view-box) 0.001 em-px))))
+      (when (and (> width 0)
+                 (> height 0)
+                 (<= width dsh-bridge-extras--latex-max-image-px)
+                 (<= height dsh-bridge-extras--latex-max-image-px))
+        (cons width height)))))
+
+(defun dsh-bridge-extras--latex-image-ascent (view-box display)
+  "Return the image ascent for VIEW-BOX.
+DISPLAY math is centred; inline math uses the fraction of the height above
+the baseline, clamped to 0..100."
+  (if display
+      'center
+    (let ((height (nth 3 view-box))
+          (above (- (nth 1 view-box))))
+      (if (and (numberp height) (> height 0))
+          (max 0 (min 100 (round (/ (* 100.0 above) height))))
+        'center))))
+
+(defun dsh-bridge-extras--latex-prepare-svg (svg width height foreground)
+  "Rewrite SVG's root size to WIDTH x HEIGHT and recolour currentColor.
+FOREGROUND is used verbatim when it names a colour, else black."
+  (let* ((case-fold-search nil)
+         (color (if (ignore-errors (color-name-to-rgb foreground))
+                    foreground
+                  "black"))
+         ;; Only paint attribute values are rewritten: a literal
+         ;; "currentColor" inside <text> is text, not a colour.
+         (prepared (replace-regexp-in-string
+                    "\\(fill\\|stroke\\)=\"currentColor\""
+                    (concat "\\1=\"" color "\"") svg t)))
+    (setq prepared
+          (replace-regexp-in-string
+           "\\(fill\\|stroke\\)=\"currentcolor\""
+           (concat "\\1=\"" color "\"") prepared t))
+    (when (string-match "\\`<svg\\([^>]*\\)>" prepared)
+      (let* ((attributes (match-string 1 prepared))
+             (cleaned (replace-regexp-in-string
+                       "\\b\\(width\\|height\\)=\"[^\"]*\"" "" attributes)))
+        (setq prepared
+              (replace-regexp-in-string
+               "\\`<svg[^>]*>"
+               (format "<svg%s width=\"%s\" height=\"%s\">"
+                       (string-trim-right cleaned) width height)
+               prepared t t))))
+    prepared))
+
+(defun dsh-bridge-extras--latex-create-image (svg view-box display buffer)
+  "Return an image for SVG and VIEW-BOX displayed in BUFFER, or nil.
+Sizing uses BUFFER's effective default face and `dsh-bridge-extras-latex-scale'."
+  (when (and (dsh-bridge-extras--latex-svg-valid-p svg)
+             (dsh-bridge-extras--latex-valid-view-box-p view-box))
+    (let* ((box (dsh-bridge-extras--latex-svg-view-box svg))
+           (scale (dsh-bridge-extras--latex-effective-scale))
+           (size (dsh-bridge-extras--latex-image-size
+                  box
+                  (* (dsh-bridge-extras--latex-em-px buffer) scale))))
+      (when size
+        (let ((prepared
+               (dsh-bridge-extras--latex-prepare-svg
+                svg (car size) (cdr size)
+                (dsh-bridge-extras--latex-foreground buffer))))
+          (ignore-errors
+            (create-image prepared 'svg t
+                          :ascent (dsh-bridge-extras--latex-image-ascent
+                                   box display))))))))
+
+(defun dsh-bridge-extras--latex-image-cache-trim ()
+  "Evict the oldest cached images until both image bounds hold."
+  (while (and (or (> (hash-table-count dsh-bridge-extras--latex-image-cache)
+                     dsh-bridge-extras-latex-cache-size)
+                  (> dsh-bridge-extras--latex-image-cache-bytes-used
+                     dsh-bridge-extras-latex-cache-bytes))
+              (> (hash-table-count dsh-bridge-extras--latex-image-cache) 0))
+    (let ((oldest nil) (oldest-serial nil))
+      (maphash (lambda (key value)
+                 (let ((serial (plist-get value :serial)))
+                   (when (or (null oldest-serial) (< serial oldest-serial))
+                     (setq oldest key oldest-serial serial))))
+               dsh-bridge-extras--latex-image-cache)
+      (let ((value (gethash oldest dsh-bridge-extras--latex-image-cache)))
+        (remhash oldest dsh-bridge-extras--latex-image-cache)
+        (setq dsh-bridge-extras--latex-image-cache-bytes-used
+              (- dsh-bridge-extras--latex-image-cache-bytes-used
+                 (plist-get value :bytes)))))))
+
+(defun dsh-bridge-extras--latex-image-cache-put (key image width height)
+  "Cache IMAGE with WIDTH and HEIGHT for KEY, within the cache bounds."
+  (let ((bytes (* width height 4)))
+    (when (<= bytes dsh-bridge-extras-latex-cache-bytes)
+      (let ((old (gethash key dsh-bridge-extras--latex-image-cache)))
+        (when old
+          (setq dsh-bridge-extras--latex-image-cache-bytes-used
+                (- dsh-bridge-extras--latex-image-cache-bytes-used
+                   (plist-get old :bytes)))
+          (remhash key dsh-bridge-extras--latex-image-cache)))
+      (setq dsh-bridge-extras--latex-image-cache-serial
+            (1+ dsh-bridge-extras--latex-image-cache-serial))
+      (puthash key
+               (list :image image :bytes bytes
+                     :serial dsh-bridge-extras--latex-image-cache-serial)
+               dsh-bridge-extras--latex-image-cache)
+      (setq dsh-bridge-extras--latex-image-cache-bytes-used
+            (+ dsh-bridge-extras--latex-image-cache-bytes-used bytes))
+      (dsh-bridge-extras--latex-image-cache-trim))))
+
+(defun dsh-bridge-extras--latex-image-for (tex display buffer)
+  "Return an image for TEX/DISPLAY as shown in BUFFER, from the cache if possible."
+  (let* ((scale (dsh-bridge-extras--latex-effective-scale))
+         (em (* (dsh-bridge-extras--latex-em-px buffer) scale))
+         (foreground (dsh-bridge-extras--latex-foreground buffer))
+         (key (list tex display em foreground)))
+    (or (plist-get (gethash key dsh-bridge-extras--latex-image-cache) :image)
+        (when-let* ((raw (dsh-bridge-extras--latex-cached tex display))
+                    (image (dsh-bridge-extras--latex-create-image
+                            (plist-get raw :svg) (plist-get raw :view-box)
+                            display buffer))
+                    (size (dsh-bridge-extras--latex-image-size
+                           (dsh-bridge-extras--latex-svg-view-box
+                            (plist-get raw :svg))
+                           em)))
+          (dsh-bridge-extras--latex-image-cache-put
+           key image (car size) (cdr size))
+          image))))
+
+(defun dsh-bridge-extras--latex-apply-cached (id)
+  "Attach the cached image for span ID when one is available."
+  (ignore-errors
+    (when (dsh-bridge-extras--latex-display-supported-p)
+      (when-let* ((cell (dsh-bridge-extras--latex-live-span id))
+                  (plist (cdr cell))
+                  (buffer (overlay-buffer (car cell))))
+        (when-let* ((image (dsh-bridge-extras--latex-image-for
+                            (plist-get plist :tex)
+                            (plist-get plist :display)
+                            buffer)))
+          (dsh-bridge-extras--latex-apply id image))))))
 
 (defun dsh-bridge-extras--latex-live-span (id)
   "Return the (OVERLAY . PLIST) cell for live span ID, or nil.

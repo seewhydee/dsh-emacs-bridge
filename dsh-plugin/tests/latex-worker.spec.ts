@@ -19,6 +19,9 @@
 // disposal) and with the real bundled worker for a normal batch, so the seam
 // between them is not taken on trust.
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -189,6 +192,29 @@ describe('LatexRenderer', () => {
     expect(state.worker.terminated).toBe(true)
     await expect(state.renderer.render([item(3)])).rejects.toMatchObject({ status: 503 })
   })
+
+  it('fails cleanly when the worker entry is missing or corrupt', async () => {
+    const missing = new LatexRenderer({ entry: new URL('./no-such-worker.cjs', import.meta.url) })
+    try {
+      await expect(missing.render([item(1)])).rejects.toMatchObject({ status: 503 })
+    } finally {
+      missing.dispose()
+    }
+
+    const directory = mkdtempSync(join(tmpdir(), 'latex-broken-'))
+    try {
+      const entry = join(directory, 'broken.cjs')
+      writeFileSync(entry, 'throw new Error("broken worker")\n')
+      const broken = new LatexRenderer({ entry })
+      try {
+        await expect(broken.render([item(2)])).rejects.toMatchObject({ status: 503 })
+      } finally {
+        broken.dispose()
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 30000)
 
   it('renders 20 equations through the real bundled worker under the cap', async () => {
     const renderer = new LatexRenderer({ entry: new URL('../lib/latex-render.cjs', import.meta.url) })

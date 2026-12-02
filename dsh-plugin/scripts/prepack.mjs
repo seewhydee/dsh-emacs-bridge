@@ -37,11 +37,16 @@ function stage() {
     throw new Error('dsh-plugin/package.json has no version to check the Emacs half against')
   }
   // A `files' entry naming a missing path is dropped silently, so without this
-  // a pack from an unbuilt tree ships a package with no loadable entry point.
-  for (const built of ['lib/index.js', 'lib/client.js']) {
+  // a pack from an unbuilt tree ships a package with no loadable entry point
+  // or no LaTeX worker, and a tree without the notices would omit the bundled
+  // Apache-2.0 text.
+  for (const built of ['lib/index.js', 'lib/client.js', 'lib/latex-render.cjs']) {
     if (!existsSync(join(packageDir, built))) {
       throw new Error(`${built} is missing; run "make build" before packing`)
     }
+  }
+  if (!existsSync(join(packageDir, 'THIRD_PARTY_NOTICES'))) {
+    throw new Error('THIRD_PARTY_NOTICES is missing')
   }
   // The same three-way agreement `make package' enforces, repeated here because
   // a direct `pnpm pack' or `npm publish' never runs the Makefile — and a drift

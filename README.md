@@ -225,6 +225,31 @@ Type `v` (`dsh-bridge-view-toggle-activity`) to toggle viewing other
 activity reports in the buffer, including tool calls and reasoning
 block summaries.
 
+#### LaTeX equations
+
+When the display is graphical and supports SVG images, LaTeX in replies is
+rendered as images: `\(...\)` inline, and `\[...\]`, `$$...$$`, or a bare
+display environment as display math.  The plugin carries its own MathJax
+renderer, so no MathJax, TeX distribution, or other package needs installing.
+
+The source text is never replaced.  Copy, search, and turning rendering off
+still see the delimiters and TeX as written; pending or failed equations show
+that source, and a mouse hover shows it too.  `C-c C-w` on an equation copies
+its full delimited source.
+
+Single `$...$` is not recognized by default; add the `inline-dollar` style to
+`dsh-bridge-view-latex-delimiters` to scan it.  `dsh-bridge-view-latex` turns
+rendering off.  `dsh-bridge-extras-latex-scale` scales the images; press `g`
+after changing it or the frame's font or theme to rebuild them.  The render
+caches can be dropped with `M-x dsh-bridge-extras-latex-clear-cache`.
+
+Some constructs stay as source: `\tag` (including `\text{\tag}`),
+`displaymath`, and stretchy output such as `\overline`, `\underbrace`, or
+`\begin{vmatrix}` (the renderer accepts exactly one SVG root).  Malformed,
+unsupported, or oversized equations also stay as source.  Non-ASCII `\text`
+uses the system serif font, so a missing glyph may show as tofu.  Very wide
+equations may be clipped or left as source.
+
 #### Agent queries and approval requests
 
 If the model requests additional user input via the
@@ -370,4 +395,6 @@ other route.
 ## License
 
 This software is released under the terms of the GNU General Public
-License version 3, or later.  See [COPYING](COPYING).
+License version 3, or later.  See [COPYING](COPYING).  The plugin bundles
+MathJax 3.2.2 (Apache-2.0) in its LaTeX renderer; see
+[THIRD_PARTY_NOTICES](dsh-plugin/THIRD_PARTY_NOTICES).

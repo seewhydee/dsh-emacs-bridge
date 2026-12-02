@@ -9,7 +9,10 @@
 # `make release' additionally packs the built DSH plugin
 # (dsh-emacs-bridge-<version>.tgz, via `pnpm pack') and stages both
 # artifacts in .release/, ready to attach to a GitHub release and, for
-# the plugin tarball, to publish to npm.  The plugin tarball carries the
+# the plugin tarball, to publish to npm.  The packed plugin carries the
+# standalone LaTeX renderer worker (lib/latex-render.cjs) and
+# THIRD_PARTY_NOTICES; the release recipe refuses a tarball missing
+# either, carrying node_modules, or declaring MathJax at runtime.  The plugin tarball carries the
 # Emacs package too: the package's own `prepack' hook
 # (dsh-plugin/scripts/prepack.mjs) stages the same versioned leaf
 # (dsh-plugin/emacs/dsh-bridge-<version>/) that `pnpm build' stages, so
@@ -121,6 +124,15 @@ release: build package
 	@tar -xzOf dsh-plugin/$(PLUGIN_TGZ) package/emacs/dsh-bridge-$(VERSION)/dsh-bridge-pkg.el \
 	  | cmp -s - $(STAGE)/dsh-bridge-pkg.el || \
 	  { echo "error: packed descriptor differs from the Makefile descriptor"; exit 1; }
+	@tar -tzf dsh-plugin/$(PLUGIN_TGZ) 2>/dev/null | grep -qx 'package/lib/latex-render.cjs' || \
+	  { echo "error: packed plugin is missing the LaTeX renderer worker"; exit 1; }
+	@tar -tzf dsh-plugin/$(PLUGIN_TGZ) 2>/dev/null | grep -qx 'package/THIRD_PARTY_NOTICES' || \
+	  { echo "error: packed plugin is missing THIRD_PARTY_NOTICES"; exit 1; }
+	@! tar -tzf dsh-plugin/$(PLUGIN_TGZ) 2>/dev/null | grep -q '^package/node_modules/' || \
+	  { echo "error: packed plugin contains node_modules"; exit 1; }
+	@tar -xzOf dsh-plugin/$(PLUGIN_TGZ) package/package.json \
+	  | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s);if((p.dependencies||{})['mathjax-full'])process.exit(1)})" || \
+	  { echo "error: the packed manifest declares a MathJax runtime dependency"; exit 1; }
 	mv dsh-plugin/$(PLUGIN_TGZ) $(RELEASE_DIR)/
 	cp $(TAR) $(RELEASE_DIR)/
 

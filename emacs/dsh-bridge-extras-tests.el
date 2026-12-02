@@ -763,10 +763,17 @@ translated ordinal.  Later refreshes keep using the committed identity."
 
 ;;; LaTeX spans in DSH-View
 
-(defun dsh-bridge-extras-tests--latex-fill (text &optional schedule)
+(defvar dsh-bridge-extras-tests--latex-support t
+  "Whether the fill helper pretends the display can show SVG images.")
+
+(defun dsh-bridge-extras-tests--latex-fill (text &optional schedule keep-cache)
   "Replace the current buffer with TEXT as one DSH-View reply segment.
 Unless SCHEDULE is non-nil, suppress the render scheduler so tests that
-only inspect annotation never start a request or leave a timer behind."
+only inspect annotation never start a request or leave a timer behind.
+Unless KEEP-CACHE is non-nil, clear the renderer's queue and caches first
+so one test's completed equations cannot leak into the next."
+  (unless keep-cache
+    (dsh-bridge-extras-tests--latex-reset))
   (let ((inhibit-read-only t))
     (erase-buffer))
   (dsh-bridge-view-mode)
@@ -775,11 +782,13 @@ only inspect annotation never start a request or leave a timer behind."
                     (dsh-bridge--view-insert-segment
                      (list (cons 'text text) (cons 'time 1000)
                            (cons 'step 1)))))))
-    (if schedule
-        (funcall insert)
-      (cl-letf (((symbol-function 'dsh-bridge-extras--latex-schedule)
-                 #'ignore))
-        (funcall insert)))))
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-display-supported-p)
+               (lambda () dsh-bridge-extras-tests--latex-support)))
+      (if schedule
+          (funcall insert)
+        (cl-letf (((symbol-function 'dsh-bridge-extras--latex-schedule)
+                   #'ignore))
+          (funcall insert))))))
 
 (defun dsh-bridge-extras-tests--latex-spans ()
   "Return (BEG END OVERLAY PLIST) for each LaTeX span in the buffer."
@@ -1150,8 +1159,10 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
         dsh-bridge-extras--latex-timer nil
         dsh-bridge-extras--latex-inflight nil
         dsh-bridge-extras--latex-warned nil
-        dsh-bridge-extras--latex-cache-bytes-used 0)
-  (clrhash dsh-bridge-extras--latex-cache))
+        dsh-bridge-extras--latex-cache-bytes-used 0
+        dsh-bridge-extras--latex-image-cache-bytes-used 0)
+  (clrhash dsh-bridge-extras--latex-cache)
+  (clrhash dsh-bridge-extras--latex-image-cache))
 
 (defun dsh-bridge-extras-tests--latex-response (request-ids &optional svg)
   "Maybe build the JSON body for a successful reply to REQUEST-IDS."
@@ -1224,7 +1235,7 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
         ;; Keep the second span alive while the first batch settles: a
         ;; killed buffer would (correctly) prune its queued equation.
         (with-temp-buffer
-          (dsh-bridge-extras-tests--latex-fill "\\(y\\)" t)
+          (dsh-bridge-extras-tests--latex-fill "\\(y\\)" t t)
           (should-not scheduled)
           (should (= (length dsh-bridge-extras--latex-queue) 1))
           (funcall (cdr (car posts)) 200
@@ -1309,7 +1320,7 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
               ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
       (dsh-bridge-extras--latex-cache-put (cons "x" nil) "<svg/>" '(0 0 1 1))
       (with-temp-buffer
-        (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+        (dsh-bridge-extras-tests--latex-fill "\\(x\\)" nil t)
         (dsh-bridge-extras--latex-flush)
         (should (= posts 0))
         (should-not dsh-bridge-extras--latex-queue)))))
@@ -1541,5 +1552,332 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
         (should (= (length posts) 1))
         (should (= (length (alist-get 'items (car (car posts)))) 50))
         (should (= (length dsh-bridge-extras--latex-queue) 1))))))
+
+(defconst dsh-bridge-extras-tests--latex-svg
+  (concat "<svg xmlns=\"http://www.w3.org/2000/svg\""
+          " viewBox=\"0 -10 1000 100\">"
+          "<g fill=\"currentColor\"><path d=\"M0 0\"/></g></svg>")
+  "A small sanitized SVG used by the image tests.")
+
+(defun dsh-bridge-extras-tests--latex-svg-with (inner &optional attributes)
+  "Wrap INNER in a root SVG with ATTRIBUTES."
+  (format (concat "<svg xmlns=\"http://www.w3.org/2000/svg\""
+                  " viewBox=\"0 -10 1000 100\"%s>%s</svg>")
+          (or attributes "") inner))
+
+(ert-deftest dsh-bridge-extras-latex-image-size-and-ascent ()
+  "Sizing rounds to whole pixels; ascent is inline geometry or centre."
+  (should (equal (dsh-bridge-extras--latex-image-size
+                  '(0 -833.9 3845.1 915.9) 16)
+                 (cons 62 15)))
+  (should-not (dsh-bridge-extras--latex-image-size '(0 0 0 10) 16))
+  (should-not (dsh-bridge-extras--latex-image-size '(0 0 10 10) 0))
+  (should-not (dsh-bridge-extras--latex-image-size
+               '(0 0 1000000 10) 16))
+  (should (= (dsh-bridge-extras--latex-image-ascent '(0 -10 1000 100) nil) 10))
+  (should (eq (dsh-bridge-extras--latex-image-ascent '(0 -10 1000 100) t)
+              'center))
+  (should (= (dsh-bridge-extras--latex-image-ascent '(0 -30 1000 20) nil) 100))
+  (should (= (dsh-bridge-extras--latex-image-ascent '(0 10 1000 20) nil) 0)))
+
+(ert-deftest dsh-bridge-extras-latex-svg-validation ()
+  "The client rejects markup outside the sanitized SVG vocabulary."
+  (let ((valid dsh-bridge-extras-tests--latex-svg))
+    (should (dsh-bridge-extras--latex-svg-valid-p valid))
+    (should (dsh-bridge-extras--latex-svg-valid-p
+             (dsh-bridge-extras-tests--latex-svg-with
+              "<text>url(x) javascript: nope</text>")))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 (concat "<!DOCTYPE svg>" valid)))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 (concat "<?xml-stylesheet href=\"x\"?>" valid)))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 (dsh-bridge-extras-tests--latex-svg-with
+                  "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 (dsh-bridge-extras-tests--latex-svg-with "<script>x</script>")))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 (dsh-bridge-extras-tests--latex-svg-with
+                  "<path d=\"M0 0\" onload=\"x\"/>")))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 (dsh-bridge-extras-tests--latex-svg-with
+                  "<g style=\"fill:red\"/>")))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 (dsh-bridge-extras-tests--latex-svg-with
+                  "<use xlink:href=\"http://example.invalid/x\"/>"
+                  " xmlns:xlink=\"http://www.w3.org/1999/xlink\"")))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 "<svg xmlns=\"http://www.w3.org/2000/svg\"><g/></svg>"))
+    (should-not (dsh-bridge-extras--latex-svg-valid-p
+                 "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 0 10\"><g/></svg>"))
+    (when (fboundp 'libxml-parse-xml-region)
+      (should-not (dsh-bridge-extras--latex-svg-valid-p
+                   (dsh-bridge-extras-tests--latex-svg-with
+                    "<g><path d=\"M0 0\"/></svg>"))))))
+
+(ert-deftest dsh-bridge-extras-latex-prepares-svg ()
+  "Preparation sets the root size and recolours currentColor only."
+  (let ((prepared
+         (dsh-bridge-extras--latex-prepare-svg
+          (dsh-bridge-extras-tests--latex-svg-with
+           "<path d=\"M0 0\" fill=\"red\"/><rect fill=\"currentColor\"/>")
+          32 4 "#123456")))
+    (should (string-match-p "width=\"32\"" prepared))
+    (should (string-match-p "height=\"4\"" prepared))
+    (should (string-match-p "fill=\"#123456\"" prepared))
+    (should (string-match-p "fill=\"red\"" prepared))
+    (should-not (string-match-p "fill=\"currentColor\"" prepared))
+    (let ((literal
+           (dsh-bridge-extras--latex-prepare-svg
+            (dsh-bridge-extras-tests--latex-svg-with
+             "<text>currentColor</text>")
+            8 2 "black")))
+      (should (string-match-p ">currentColor<" literal)))
+    (let ((resized
+           (dsh-bridge-extras--latex-prepare-svg
+            (dsh-bridge-extras-tests--latex-svg-with "" " width=\"100\" height=\"200\"")
+            7 9 "black")))
+      (should (string-match-p "width=\"7\"" resized))
+      (should (string-match-p "height=\"9\"" resized))
+      (should-not (string-match-p "width=\"100\"" resized)))))
+
+(ert-deftest dsh-bridge-extras-latex-creates-image ()
+  "A valid SVG becomes one SVG image with size and ascent."
+  (skip-unless (image-type-available-p 'svg))
+  (dsh-bridge-extras-tests--latex-reset)
+  (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+             (lambda (_buffer) 16))
+            ((symbol-function 'dsh-bridge-extras--latex-foreground)
+             (lambda (_buffer) "black")))
+    (with-temp-buffer
+      (let ((inline (dsh-bridge-extras--latex-create-image
+                     dsh-bridge-extras-tests--latex-svg
+                     '(0 -10 1000 100) nil (current-buffer)))
+            (display (dsh-bridge-extras--latex-create-image
+                      dsh-bridge-extras-tests--latex-svg
+                      '(0 -10 1000 100) t (current-buffer))))
+        (should (imagep inline))
+        (should (eq (image-property inline :type) 'svg))
+        (should (= (image-property inline :ascent) 10))
+        (should (eq (image-property display :ascent) 'center))
+        (should (string-match-p "width=\"16\""
+                                (image-property inline :data)))
+        (should (string-match-p "height=\"2\""
+                                (image-property inline :data)))))))
+
+(ert-deftest dsh-bridge-extras-latex-applies-cached-image ()
+  "A span whose equation is already cached is completed by annotation."
+  (skip-unless (image-type-available-p 'svg))
+  (dsh-bridge-extras-tests--latex-reset)
+  (dsh-bridge-extras--latex-cache-put
+   (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+               (lambda (_buffer) 16))
+              ((symbol-function 'dsh-bridge-extras--latex-foreground)
+               (lambda (_buffer) "black")))
+      (dsh-bridge-extras-tests--latex-fill "a \\(x\\) b" nil t))
+    (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
+           (overlay (nth 2 span))
+           (id (plist-get (nth 3 span) :id)))
+      (should (imagep (overlay-get overlay 'display)))
+      (should-not (gethash id dsh-bridge-extras--latex-registry))
+      (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                     "a \\(x\\) b\n\n")))))
+
+(ert-deftest dsh-bridge-extras-latex-completion-applies-image ()
+  "A successful render completes its live span without touching the text."
+  (skip-unless (image-type-available-p 'svg))
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((posts nil))
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+               (lambda (_buffer) 16))
+              ((symbol-function 'dsh-bridge-extras--latex-foreground)
+               (lambda (_buffer) "black"))
+              ((symbol-function 'dsh-bridge-extras--latex-display-supported-p)
+               (lambda () t))
+              ((symbol-function 'dsh-bridge-extras--latex-post)
+               (lambda (payload _timeout callback)
+                 (push (cons payload callback) posts))))
+      (with-temp-buffer
+        (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+        (dsh-bridge-extras--latex-flush)
+        (should (= (length posts) 1))
+        (let* ((payload (car (car posts)))
+               (callback (cdr (car posts)))
+               (request-id (alist-get
+                            'id (car (alist-get 'items payload)))))
+          (funcall callback
+                   200
+                   (json-encode
+                    `((items . (((id . ,request-id) (ok . t)
+                                 (svg . ,dsh-bridge-extras-tests--latex-svg)
+                                 (viewBox . (0 -10 1000 100))))))))
+          (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
+                 (overlay (nth 2 span))
+                 (id (plist-get (nth 3 span) :id)))
+            (should (imagep (overlay-get overlay 'display)))
+            (should-not (gethash id dsh-bridge-extras--latex-registry))))))))
+
+(ert-deftest dsh-bridge-extras-latex-stale-result-keeps-no-image ()
+  "A reply for a killed view caches but attaches nothing."
+  (skip-unless (image-type-available-p 'svg))
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((posts nil)
+        (buffer (generate-new-buffer " *latex stale*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+                   (lambda (_buffer) 16))
+                  ((symbol-function 'dsh-bridge-extras--latex-foreground)
+                   (lambda (_buffer) "black"))
+                  ((symbol-function 'dsh-bridge-extras--latex-post)
+                   (lambda (payload _timeout callback)
+                     (push (cons payload callback) posts))))
+          (with-current-buffer buffer
+            (dsh-bridge-extras-tests--latex-fill "\\(x\\)" nil t))
+          (dsh-bridge-extras--latex-flush)
+          (let* ((payload (car (car posts)))
+                 (callback (cdr (car posts)))
+                 (request-id (alist-get
+                              'id (car (alist-get 'items payload)))))
+            (kill-buffer buffer)
+            (funcall callback
+                     200
+                     (json-encode
+                      `((items . (((id . ,request-id) (ok . t)
+                                   (svg . ,dsh-bridge-extras-tests--latex-svg)
+                                   (viewBox . (0 -10 1000 100))))))))
+            (should (plist-get (dsh-bridge-extras--latex-cached "x" nil)
+                               :svg))
+            (should (= (hash-table-count dsh-bridge-extras--latex-registry)
+                       0))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest dsh-bridge-extras-latex-image-cache-tracks-face ()
+  "Changing font size or colour produces a new image spec."
+  (skip-unless (image-type-available-p 'svg))
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((em 16) (foreground "black"))
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+               (lambda (_buffer) em))
+              ((symbol-function 'dsh-bridge-extras--latex-foreground)
+               (lambda (_buffer) foreground)))
+      (dsh-bridge-extras--latex-cache-put
+       (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
+      (with-temp-buffer
+        (let ((first (dsh-bridge-extras--latex-image-for
+                      "x" nil (current-buffer))))
+          (setq foreground "white")
+          (let ((second (dsh-bridge-extras--latex-image-for
+                         "x" nil (current-buffer))))
+            (should (imagep first))
+            (should-not (eq first second))
+            (should (string-match-p "fill=\"black\""
+                                    (image-property first :data)))
+            (should (string-match-p "fill=\"white\""
+                                    (image-property second :data))))
+          (setq foreground "black" em 24)
+          (should-not (eq (dsh-bridge-extras--latex-image-for
+                           "x" nil (current-buffer))
+                          first)))))))
+
+(ert-deftest dsh-bridge-extras-latex-image-cache-hit-returns-image ()
+  "A repeated lookup returns the image, not its bookkeeping plist."
+  (skip-unless (image-type-available-p 'svg))
+  (dsh-bridge-extras-tests--latex-reset)
+  (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+             (lambda (_buffer) 16))
+            ((symbol-function 'dsh-bridge-extras--latex-foreground)
+             (lambda (_buffer) "black")))
+    (dsh-bridge-extras--latex-cache-put
+     (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
+    (with-temp-buffer
+      (let ((first (dsh-bridge-extras--latex-image-for
+                    "x" nil (current-buffer)))
+            (second (dsh-bridge-extras--latex-image-for
+                     "x" nil (current-buffer))))
+        (should (imagep first))
+        (should (imagep second))
+        (should (eq first second))))))
+
+(ert-deftest dsh-bridge-extras-latex-scale-sizes-image ()
+  "The user scale is applied once, in the rewritten root size."
+  (skip-unless (image-type-available-p 'svg))
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((dsh-bridge-extras-latex-scale 2.0))
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+               (lambda (_buffer) 16))
+              ((symbol-function 'dsh-bridge-extras--latex-foreground)
+               (lambda (_buffer) "black")))
+      (dsh-bridge-extras--latex-cache-put
+       (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
+      (with-temp-buffer
+        (let ((image (dsh-bridge-extras--latex-image-for
+                      "x" nil (current-buffer))))
+          (should (imagep image))
+          (should (string-match-p "width=\"32\""
+                                  (image-property image :data)))
+          (should (string-match-p "height=\"3\""
+                                  (image-property image :data))))))))
+
+(ert-deftest dsh-bridge-extras-latex-image-cache-evicts ()
+  "The image cache honours its count and byte bounds."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((dsh-bridge-extras-latex-cache-size 1)
+        (dsh-bridge-extras-latex-cache-bytes (* 1024 1024)))
+    (dsh-bridge-extras--latex-image-cache-put
+     (list "a" nil 16 "black") 'a 10 10)
+    (dsh-bridge-extras--latex-image-cache-put
+     (list "b" nil 16 "black") 'b 10 10)
+    (should (= (hash-table-count dsh-bridge-extras--latex-image-cache) 1))
+    (should-not (gethash (list "a" nil 16 "black")
+                         dsh-bridge-extras--latex-image-cache))
+    (should (eq (plist-get (gethash (list "b" nil 16 "black")
+                                    dsh-bridge-extras--latex-image-cache)
+                           :image)
+                'b)))
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((dsh-bridge-extras-latex-cache-bytes 100))
+    (dsh-bridge-extras--latex-image-cache-put
+     (list "a" nil 16 "black") 'a 10 10)
+    (should (= (hash-table-count dsh-bridge-extras--latex-image-cache) 0))))
+
+(ert-deftest dsh-bridge-extras-latex-clear-cache-clears-images ()
+  "The clear command drops both raw renders and image specs."
+  (dsh-bridge-extras-tests--latex-reset)
+  (dsh-bridge-extras--latex-cache-put
+   (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
+  (dsh-bridge-extras--latex-image-cache-put
+   (list "x" nil 16 "black") 'image 10 10)
+  (cl-letf (((symbol-function 'message) #'ignore))
+    (dsh-bridge-extras-latex-clear-cache))
+  (should (= (hash-table-count dsh-bridge-extras--latex-cache) 0))
+  (should (= (hash-table-count dsh-bridge-extras--latex-image-cache) 0))
+  (should (= dsh-bridge-extras--latex-image-cache-bytes-used 0)))
+
+(ert-deftest dsh-bridge-extras-latex-foreground-uses-remapping ()
+  "A default-face remapping wins over the frame default."
+  (with-temp-buffer
+    (let ((face-remapping-alist '((default :foreground "red"))))
+      (should (equal (dsh-bridge-extras--latex-foreground (current-buffer))
+                     "red")))
+    (let ((face-remapping-alist '((default (:foreground "blue")))))
+      (should (equal (dsh-bridge-extras--latex-foreground (current-buffer))
+                     "blue")))
+    (let ((face-remapping-alist nil))
+      (should (stringp (dsh-bridge-extras--latex-foreground (current-buffer)))))))
+
+(ert-deftest dsh-bridge-extras-latex-unsupported-display-keeps-source ()
+  "Without image display the span is tagged but never requested."
+  (dsh-bridge-extras-tests--latex-reset)
+  (let ((dsh-bridge-extras-tests--latex-support nil))
+    (with-temp-buffer
+      (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+      (should-not dsh-bridge-extras--latex-queue)
+      (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
+             (overlay (nth 2 span))
+             (id (plist-get (nth 3 span) :id)))
+        (should-not (overlay-get overlay 'display))
+        (should (gethash id dsh-bridge-extras--latex-registry))))))
 
 ;;; dsh-bridge-extras-tests.el ends here

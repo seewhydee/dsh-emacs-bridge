@@ -140,7 +140,7 @@ workspace review (`workspaceChanges`) remains a
 possible separate review UI because its recorders are live-only and cannot be
 replayed cold; it is not part of the item inspector.
 
-## Inline LaTeX in DSH-View (Phases 1–4 complete)
+## Inline LaTeX in DSH-View (Phases 1–6 complete)
 
 DSH replies containing LaTeX should render as images in DSH-View without
 breaking the view's incremental fill, provenance checks, or Markdown
@@ -225,9 +225,35 @@ Its dedicated `url-retrieve` wrapper cancels the process on timeout and settles
 each batch exactly once; a 404 for the route does not mark the whole bridge
 unreachable. Replies are bounded before parsing (body bytes, then per-item SVG
 bytes, with duplicate result ids ignored), and successes are cached under count
-and byte bounds. The
-overlay image itself is Phase 5's job, so an equation still shows its source
-after the cache fills.
+and byte bounds.
+
+**Overlay images (Phase 5).** The companion only renders when the display can
+actually show SVG images; a terminal or SVG-less build keeps the source and
+sends nothing. A reply is re-validated (one root, no nested SVG, the sanitized
+element/attribute vocabulary, internal hrefs, no declarations, numeric
+viewBox), sized from the buffer's effective default-face pixel height and the
+user scale, and given an inline ascent from the viewBox geometry (display math
+is centred). `currentColor` paint is replaced with the effective foreground
+(buffer remapping, else the window frame's default, else black) while explicit
+colours and literal text survive; `create-image` is called once and the result
+is attached through the span overlay's `display`. Image specs are cached by
+`(tex display em fg)` under the same count/byte bounds, and annotation and
+render completion both attach a cached or fresh image. `g` rebuilds the view,
+so a theme or text-scale change is picked up on the next refresh. Interactive
+GUI checks for themes, scale, wide/multiline math, and non-ASCII fonts remain.
+
+**Release verification (Phase 6).** The plugin tarball carries
+`lib/latex-render.cjs` and `THIRD_PARTY_NOTICES`; `prepack` refuses a tree
+without either, and `make release` additionally refuses a tarball containing
+`node_modules` or declaring `mathjax-full` under `dependencies` (it is
+bundled, not installed). README documents the feature, delimiters, cache and
+scale settings, the source-preserving fallback, and the constructs that stay
+source. The worker is still the standalone 1.67 MB bundle, so a clean profile
+needs no MathJax, TeX distribution, or Node helper, and a missing or corrupt
+worker yields the host's 503 and leaves the source visible with one warning.
+`make build && make test` passes, and the seam suite (Vitest plus the batch
+Emacs layer) passes against both the release target and master. Interactive
+GUI theme/scale checks remain the only unverified item.
 
 ## Why not ACP
 
