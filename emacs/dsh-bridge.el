@@ -4808,21 +4808,24 @@ end.  Math in blockquotes, lists, and table cells is scanned as ordinary
 text.  Unclosed and whitespace-only equations are ignored."
   (when (and dsh-bridge-view-latex dsh-bridge-view-latex-delimiters)
     (save-excursion
-      ;; The next display form, once found, is reused until the scan
-      ;; passes it, and a nil result is final because point only
-      ;; advances.  This keeps the two scans from repeating work.
-      (let (display display-exhausted)
+      ;; While tracking the next display-type equation (if any), scan
+      ;; for inline equations up to that point.  This keeps the scans
+      ;; for display and inline equations from repeating work.
+      (let (next-display no-next-display)
         (while (< (point) end)
-          (when (and display (<= (nth 0 display) (point)))
-            (setq display nil))
-          (unless (or display display-exhausted)
-            (setq display (dsh-bridge--latex-tag-display-equation end))
-            (unless display
-              (setq display-exhausted t)))
-          ;; Inline math before the next display form still comes first.
-          (let* ((inline (dsh-bridge--latex-tag-inline-equation
-                          (if display (nth 0 display) end)))
-                 (found (or inline display)))
+	  ;; Check if NEXT-DISPLAY is still valid (haven't passed it).
+	  (and next-display (<= (nth 0 next-display) (point))
+               (setq next-display nil))
+	  ;; If there's no NEXT-DISPLAY, maybe scan for it.  Once we
+	  ;; know there's none, set NO-NEXT-DISPLAY to t to remember.
+	  (when (and (not next-display) (not no-next-display))
+	    (setq next-display (dsh-bridge--latex-tag-display-equation end))
+            (unless next-display (setq no-next-display t)))
+          ;; Scan for an inline equation.  If there's none, fall back
+          ;; on the display equation (if any).
+          (let* ((limit (if next-display (nth 0 next-display) end))
+		 (inline (dsh-bridge--latex-tag-inline-equation limit))
+                 (found (or inline next-display)))
             (cond
              ((not found)
               (goto-char end))
@@ -4831,8 +4834,7 @@ text.  Unclosed and whitespace-only equations are ignored."
               (goto-char end))
              (t
               (ignore-errors
-                (dsh-bridge-extras-latex-annotate
-                 (nth 0 found) (nth 1 found) (nth 2 found) (nth 3 found)))
+                (apply 'dsh-bridge-extras-latex-annotate found))
               (goto-char (nth 3 found))))))))))
 
 (defun dsh-bridge--latex-reap ()
