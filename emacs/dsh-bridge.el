@@ -4459,36 +4459,23 @@ The await segment appears while a question or approval is pending."
 		   (list await nil))
 	     (and width (max 1 (- width (string-width prefix))))))))
 
-;;; LaTeX in reply bodies
+;;; LaTeX in DSH-View buffers
 
-;; The scanner below finds equations in a committed reply segment before
-;; the segment is inserted into a DSH-View buffer.  It is deliberately a
-;; delimiter finder with a code mask, not a Markdown parser: the web
-;; interface accepts the occasional LaTeX false positive, and v1 does the
-;; same instead of modelling every block construct.  Code is the one hard
-;; exclusion.  The view insert path hands each span to the optional
-;; `dsh-bridge-extras' companion, which tags it with metadata and an overlay
-;; while leaving the source text in place.  See `dsh-bridge--latex-scan' for
-;; the grammar.
+;; We scan for equations in DSH-View reply segments, to be replaced
+;; with rendered images.  For speed, the scanning uses a relatively
+;; simple approach of finding delimiters while bypassing fenced code
+;; blocks (see `dsh-bridge--latex-scan'), rather than attempting to
+;; parse Markdown.  The occasional false positive is acceptable.
 
-(defconst dsh-bridge--latex-max-chars 4000
-  "Maximum SOURCE length, in characters, of a renderable equation.
-A longer equation is still tagged, but its source stays visible instead of
-being sent to the renderer.")
+(defconst dsh-bridge--latex-max-chars 2500
+  "Maximum source length, in characters, of a renderable equation.")
 
-(defconst dsh-bridge--latex-max-span 20000
-  "Maximum distance the scanner searches for an equation's closer.
-A candidate without a closer within this many characters stays literal.")
-
-(defconst dsh-bridge--latex-property 'dsh-bridge-latex
-  "Text property marking a tagged LaTeX span in a DSH-View buffer.
-Its value is a plist owned by `dsh-bridge-extras'; the property survives
-fontification, unlike the `display', `keymap', `help-echo', and
-`mouse-face' properties that Markdown mode removes.")
+(defconst dsh-bridge--latex-max-span 4000
+  "Maximum distance to scan for an equation's closer.")
 
 (defun dsh-bridge--latex-at-p (&optional position)
   "Return non-nil when POSITION is inside a tagged LaTeX span."
-  (get-text-property (or position (point)) dsh-bridge--latex-property))
+  (get-text-property (or position (point)) 'dsh-bridge-latex))
 
 (defconst dsh-bridge--latex-block-re
   (concat "\\\\begin{\\(alignat\\*?\\|flalign\\*?\\|multline\\*?\\|"

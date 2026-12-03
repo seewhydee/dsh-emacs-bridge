@@ -928,15 +928,21 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
                            dsh-bridge-extras--latex-registry))
       (should (gethash (plist-get (nth 3 (nth 2 spans)) :id)
                        dsh-bridge-extras--latex-registry))))
-  ;; A source over the render cap is tagged but stays visible.
-  (with-temp-buffer
-    (dsh-bridge-extras-tests--latex-fill
-     (concat "\\(" (make-string 4001 ?x) "\\)"))
-    (let ((spans (dsh-bridge-extras-tests--latex-spans)))
-      (should (= (length spans) 1))
-      (should-not (plist-get (nth 3 (car spans)) :renderable))
-      (should-not (gethash (plist-get (nth 3 (car spans)) :id)
-                           dsh-bridge-extras--latex-registry)))))
+  ;; A source over the render cap is tagged but stays visible.  Widen the
+  ;; scanner's span cap just enough to reach the closer of the over-cap
+  ;; \(...\) body; the default span cap is smaller than the source-length
+  ;; cap.
+  (let ((dsh-bridge--latex-max-span (+ dsh-bridge--latex-max-chars 4)))
+    (with-temp-buffer
+      (dsh-bridge-extras-tests--latex-fill
+       (concat "\\("
+               (make-string (1+ dsh-bridge--latex-max-chars) ?x)
+               "\\)"))
+      (let ((spans (dsh-bridge-extras-tests--latex-spans)))
+        (should (= (length spans) 1))
+        (should-not (plist-get (nth 3 (car spans)) :renderable))
+        (should-not (gethash (plist-get (nth 3 (car spans)) :id)
+                             dsh-bridge-extras--latex-registry))))))
 
 (ert-deftest dsh-bridge-extras-latex-gfm-prose-intact ()
   "Prose around a span keeps its text under GFM fontification."

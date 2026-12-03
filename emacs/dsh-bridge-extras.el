@@ -818,16 +818,18 @@ Reads the view buffers' bindings only; it does not open or refresh one."
 
 ;;; LaTeX spans in DSH-View
 
-;; DSH-View calls `dsh-bridge-extras-latex-annotate' while it inserts a
-;; committed reply segment.  The baseline scanner finds the equation spans;
-;; this library tags each with `dsh-bridge--latex-property' (ID, source, TeX,
-;; display flag, renderability) and gives it one overlay carrying the source
-;; tooltip, mouse face, and copy-source keymap.  The reply text is never
-;; edited, so pending and failed equations show their source, region copy and
-;; search still see it, and completion only sets the overlay's `display'.
-;; Overlays carry the presentation because Markdown mode's font-lock owns
-;; `display', `keymap', `help-echo', and `mouse-face' as
-;; `font-lock-extra-managed-props' and removes them on refontification.
+;; DSH-View calls `dsh-bridge-extras-latex-annotate' while it inserts
+;; a committed reply segment.  The baseline scanner finds the equation
+;; spans; this library tags each with the `dsh-bridge-latex' property
+;; (ID, source, TeX, display flag, renderability) and gives it one
+;; overlay carrying the source tooltip, mouse face, and copy-source
+;; keymap.  The reply text is never edited, so pending and failed
+;; equations show their source, region copy and search still see it,
+;; and completion only sets the overlay's `display'.  Overlays carry
+;; the presentation because Markdown mode's font-lock owns `display',
+;; `keymap', `help-echo', and `mouse-face' as
+;; `font-lock-extra-managed-props' and removes them on
+;; refontification.
 
 (define-error 'dsh-bridge-extras-latex-error
   "LaTeX span annotation failed")
@@ -934,10 +936,10 @@ Each value is a plist with :image, :bytes, and :serial.")
 (defun dsh-bridge-extras-latex-annotate (start end records)
   "Tag the LaTeX spans in RECORDS between START and END.
 START and END delimit the just-inserted reply segment; each RECORD's BEG
-and END are offsets into it.  Each span gets a
-`dsh-bridge--latex-property' plist and one overlay with `help-echo',
-`mouse-face', and the copy-source keymap.  Renderable spans are queued for
-the host renderer; the buffer text is not changed.
+and END are offsets into it.  Each span gets a `dsh-bridge-latex'
+property and an overlay with `help-echo', `mouse-face', and the
+copy-source keymap.  Renderable spans are queued for the host renderer;
+the buffer text is not changed.
 
 On failure, signal `dsh-bridge-extras-latex-error' after removing any
 properties and overlays already added."
@@ -973,7 +975,7 @@ properties and overlays already added."
                 ;; could signal, so the cleanup below can delete it.
                 (push (cons id overlay) created)
                 (overlay-put overlay 'dsh-bridge-latex plist)
-                (put-text-property from to dsh-bridge--latex-property plist)
+                (put-text-property from to 'dsh-bridge-latex plist)
                 (overlay-put overlay 'help-echo source)
                 (overlay-put overlay 'mouse-face 'highlight)
                 (overlay-put overlay 'keymap dsh-bridge-extras--latex-keymap)
@@ -1001,7 +1003,7 @@ properties and overlays already added."
          (dolist (span spans)
            (remove-text-properties
             (nth 0 span) (nth 1 span)
-            (list dsh-bridge--latex-property nil)))
+            (list 'dsh-bridge-latex nil)))
          (signal (car err) (cdr err)))))))
 
 (defun dsh-bridge-extras-latex-reap (buffer)
@@ -1692,7 +1694,7 @@ the same ID; a rebuilt or killed buffer leaves a stale overlay behind."
                      (>= position (point-min))
                      (< position (point-max))
                      (equal (plist-get (get-text-property
-                                        position dsh-bridge--latex-property)
+                                        position 'dsh-bridge-latex)
                                        :id)
                             id))
             cell))))))
@@ -1718,10 +1720,10 @@ Return nil, so a caller can use the result as a failure value."
 
 (defun dsh-bridge-extras--latex-plist-at-point ()
   "Return the LaTeX span plist at point, or nil."
-  (or (get-text-property (point) dsh-bridge--latex-property)
+  (or (get-text-property (point) 'dsh-bridge-latex)
       (and (> (point) (point-min))
            (get-text-property (1- (point))
-                              dsh-bridge--latex-property))))
+                              'dsh-bridge-latex))))
 
 (defun dsh-bridge-extras-latex-copy-source ()
   "Copy the TeX source of the LaTeX span at point.

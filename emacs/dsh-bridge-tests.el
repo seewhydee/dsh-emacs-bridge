@@ -15011,10 +15011,17 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
       (should-not (nth 4 (car records)))))
   ;; A longer control word is not a `\tag' control sequence.
   (should (nth 4 (car (dsh-bridge-test--latex-scan "\\(\\tagged\\)"))))
-  (let* ((at-cap (dsh-bridge-test--latex-scan
-                  (concat "\\(" (make-string 4000 ?x) "\\)")))
+  ;; Widen the scanner's span cap just enough to reach the closer of
+  ;; an over-cap \(...\) body.
+  (let* ((dsh-bridge--latex-max-span (+ dsh-bridge--latex-max-chars 4))
+         (at-cap (dsh-bridge-test--latex-scan
+                  (concat "\\("
+                          (make-string dsh-bridge--latex-max-chars ?x)
+                          "\\)")))
          (over-cap (dsh-bridge-test--latex-scan
-                    (concat "\\(" (make-string 4001 ?x) "\\)"))))
+                    (concat "\\("
+                            (make-string (1+ dsh-bridge--latex-max-chars) ?x)
+                            "\\)"))))
     (should (nth 4 (car at-cap)))
     (should-not (nth 4 (car over-cap)))))
 
