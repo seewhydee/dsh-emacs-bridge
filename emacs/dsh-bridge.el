@@ -1181,11 +1181,10 @@ decoded from UTF-8, and REST stores the trailing bytes."
 	    ;; never decoded prematurely.
 	    (let* ((payload (decode-coding-string
 			     (string-trim (substring line 5)) 'utf-8))
-		   (json (condition-case nil
-			     (json-parse-string payload
-						:object-type 'alist
-						:array-type 'list)
-			   (error nil))))
+		   (json (ignore-errors
+			   (json-parse-string payload
+					      :object-type 'alist
+					      :array-type 'list))))
 	      (when json (push json events)))))))
     (cons (nreverse events) rest)))
 
@@ -2725,9 +2724,8 @@ One small request on prompt open; a failure leaves the last known value."
 	(assoc-delete-all session-id dsh-bridge--prompt-pending-timers))
   (when-let* ((buf (dsh-bridge--prompt-pending-buffer-for session-id)))
     (with-current-buffer buf
-      (condition-case nil
-	  (dsh-bridge--prompt-history-refresh session-id)
-	(error nil)))))
+      (ignore-errors
+	(dsh-bridge--prompt-history-refresh session-id)))))
 
 (defun dsh-bridge--prompt-pending-schedule (session-id)
   "Schedule a debounced pending-cache refetch for SESSION-ID.
@@ -4829,15 +4827,12 @@ text.  Unclosed and whitespace-only equations are ignored."
              ((not found)
               (goto-char end))
              ;; Lazy load companion library only if we got something.
-             ((not (condition-case nil
-                       (require 'dsh-bridge-extras nil t)
-                     (error nil)))
+             ((not (ignore-errors (require 'dsh-bridge-extras nil t)))
               (goto-char end))
              (t
-              (condition-case nil
-                  (dsh-bridge-extras-latex-annotate
-                   (nth 0 found) (nth 1 found) (nth 2 found) (nth 3 found))
-                (error nil))
+              (ignore-errors
+                (dsh-bridge-extras-latex-annotate
+                 (nth 0 found) (nth 1 found) (nth 2 found) (nth 3 found)))
               (goto-char (nth 3 found))))))))))
 
 (defun dsh-bridge--latex-reap ()
