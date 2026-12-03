@@ -4576,24 +4576,28 @@ Its value is the segment's (STEP . TIME) identity."
                                         'dsh-bridge-view-segment)
                      '(2 . 2002000))))))
 
-(defun dsh-bridge-test--view-link-tags (beg end)
-  "Apply `dsh-bridge--view-tag-links' between BEG and END.
-Return the positions it tagged."
-  (dsh-bridge--view-tag-links beg end)
-  (let ((pos beg)
-        tags)
-    (while (< pos end)
-      (when (get-text-property pos 'dsh-bridge-view-link)
-        (push pos tags))
-      (setq pos (1+ pos)))
-    (nreverse tags)))
+(defun dsh-bridge-test--view-link-tags (text)
+  "Insert TEXT as a reply segment in the current buffer.
+Return the positions it tagged as links."
+  (let ((beg (point)))
+    (dsh-bridge--view-insert-segment
+     (list (cons 'text text) (cons 'time 1000) (cons 'step 1)))
+    (let ((pos beg)
+          (end (point))
+          tags)
+      (while (< pos end)
+        (when (get-text-property pos 'dsh-bridge-view-link)
+          (push pos tags))
+        (setq pos (1+ pos)))
+      (nreverse tags))))
 
 (ert-deftest dsh-bridge-view-tag-links-forms ()
   "The textual fallback recognizes every common visible-link form."
   (with-temp-buffer
-    (insert "A [inline](x.el#L1) ![img](i.png) [ref][id] "
-            "https://e.com/plain <https://e.com/angle> <a@b.c> mailto:x@y\n")
-    (let ((tags (dsh-bridge-test--view-link-tags (point-min) (point-max))))
+    (let ((tags (dsh-bridge-test--view-link-tags
+                 (concat "A [inline](x.el#L1) ![img](i.png) [ref][id] "
+                         "https://e.com/plain <https://e.com/angle> "
+                         "<a@b.c> mailto:x@y\n"))))
       (should (= (length tags) 7))
       (dolist (needle '("inline" "img" "ref" "https://e.com/plain"
                         "https://e.com/angle" "a@b.c" "mailto:x@y"))
@@ -4604,11 +4608,11 @@ Return the positions it tagged."
 (ert-deftest dsh-bridge-view-tag-links-skips-fences-and-definitions ()
   "Fenced code and reference definitions contribute no tags."
   (with-temp-buffer
-    (insert "```\n[hidden](x.el)\n```\n[shown](y.el)\n"
-            "\n[id]: https://e.com/definition\n"
-            "   [other]: https://e.com/other\n"
-            "https://e.com/visible\n")
-    (let ((tags (dsh-bridge-test--view-link-tags (point-min) (point-max))))
+    (let ((tags (dsh-bridge-test--view-link-tags
+                 (concat "```\n[hidden](x.el)\n```\n[shown](y.el)\n"
+                         "\n[id]: https://e.com/definition\n"
+                         "   [other]: https://e.com/other\n"
+                         "https://e.com/visible\n"))))
       (should (= (length tags) 2))
       (dolist (needle '("shown" "https://e.com/visible"))
         (goto-char (point-min))
@@ -4623,26 +4627,26 @@ Return the positions it tagged."
 (ert-deftest dsh-bridge-view-tag-links-fence-variants ()
   "Fence detection handles info strings, longer runs, and open fences."
   (with-temp-buffer
-    (insert "```python\nhttps://hidden.example\n```\n"
-            "https://shown.example\n"
-            "````\n```\nhttps://hidden-too.example\n```\n````\n"
-            "https://shown-too.example\n"
-            "```\nhttps://hidden-longer-close.example\n````\n"
-            "https://shown-longer-close.example\n"
-            "```\nhttps://hidden-trailing.example\n"
-            "``` https://e.com/trailing\n"
-            "https://shown-trailing.example\n"
-            "~~~\nhttps://hidden-three.example\n~~~\n"
-            "https://shown-three.example\n"
-            "~~~\n```\nhttps://hidden-mixed.example\n```\n~~~\n"
-            "https://shown-mixed.example\n"
-            "   ```\nhttps://hidden-four.example\n   ```\n"
-            "https://shown-four.example\n"
-            "\t```\nhttps://hidden-five.example\n\t```\n"
-            "https://shown-five.example\n"
-            "https://before-open.example\n```\n"
-            "https://hidden-six.example\n")
-    (let ((tags (dsh-bridge-test--view-link-tags (point-min) (point-max))))
+    (let ((tags (dsh-bridge-test--view-link-tags
+                 (concat "```python\nhttps://hidden.example\n```\n"
+                         "https://shown.example\n"
+                         "````\n```\nhttps://hidden-too.example\n```\n````\n"
+                         "https://shown-too.example\n"
+                         "```\nhttps://hidden-longer-close.example\n````\n"
+                         "https://shown-longer-close.example\n"
+                         "```\nhttps://hidden-trailing.example\n"
+                         "``` https://e.com/trailing\n"
+                         "https://shown-trailing.example\n"
+                         "~~~\nhttps://hidden-three.example\n~~~\n"
+                         "https://shown-three.example\n"
+                         "~~~\n```\nhttps://hidden-mixed.example\n```\n~~~\n"
+                         "https://shown-mixed.example\n"
+                         "   ```\nhttps://hidden-four.example\n   ```\n"
+                         "https://shown-four.example\n"
+                         "\t```\nhttps://hidden-five.example\n\t```\n"
+                         "https://shown-five.example\n"
+                         "https://before-open.example\n```\n"
+                         "https://hidden-six.example\n"))))
       (dolist (needle '("https://shown.example"
                         "https://shown-too.example"
                         "https://shown-longer-close.example"
@@ -4888,7 +4892,8 @@ reply segment are not tags."
       (insert "see [x](y.el) and https://e.com\n")
       (add-text-properties (point-min) (point-max)
                            '(dsh-bridge-view-segment t))
-      (dsh-bridge--view-tag-links (point-min) (point-max)))
+      (goto-char (point-min))
+      (dsh-bridge--view-tag-links (point-max)))
     (goto-char (point-min))
     (dsh-bridge-view-next-tag)
     (should (looking-at "x"))
@@ -14827,30 +14832,87 @@ meaningful within one instance."
   '(inline-paren display-bracket display-dollar display-environment)
   "The default LaTeX delimiter styles used by the scanner tests.")
 
-(defun dsh-bridge-test--latex-scan (text &optional styles)
-  "Scan TEXT with `dsh-bridge-view-latex' on and STYLES enabled.
-STYLES defaults to `dsh-bridge-test--latex-styles'."
-  (let ((dsh-bridge-view-latex t)
-        (dsh-bridge-view-latex-delimiters
-         (if styles styles dsh-bridge-test--latex-styles)))
-    (dsh-bridge--latex-scan text)))
+(defun dsh-bridge-test--latex-collect (insert &optional styles)
+  "Scan a scratch buffer populated by INSERT and return its equation spans.
+INSERT runs with the buffer current.  STYLES overrides the default
+`dsh-bridge-test--latex-styles'.  The optional companion is stubbed out,
+so this tests the baseline scanner's span boundaries: each returned span
+is (BLOCK-BEG EQN-BEG EQN-END BLOCK-END SPAN TEX), where SPAN is the
+delimited text and TEX is the trimmed source between EQN-BEG and
+EQN-END."
+  (with-temp-buffer
+    (let ((dsh-bridge-view-latex t)
+          (dsh-bridge-view-latex-delimiters
+           (or styles dsh-bridge-test--latex-styles))
+          (real-require (symbol-function 'require))
+          spans)
+      (cl-letf (((symbol-function 'require)
+                 (lambda (feature &optional filename noerror)
+                   (if (eq feature 'dsh-bridge-extras)
+                       feature
+                     (funcall real-require feature filename noerror))))
+                ((symbol-function 'dsh-bridge-extras-latex-annotate)
+                 (lambda (block-beg eqn-beg eqn-end block-end)
+                   (push (list block-beg eqn-beg eqn-end block-end
+                               (buffer-substring-no-properties
+                                block-beg block-end)
+                               (string-trim
+                                (buffer-substring-no-properties
+                                 eqn-beg eqn-end)))
+                         spans))))
+        (funcall insert))
+      (nreverse spans))))
+
+(defun dsh-bridge-test--latex-spans (text &optional styles)
+  "Scan TEXT as a fence-free region and return its equation spans.
+See `dsh-bridge-test--latex-collect' for the span shape."
+  (dsh-bridge-test--latex-collect
+   (lambda ()
+     (insert text)
+     (goto-char (point-min))
+     (dsh-bridge--latex-tag-equations (point-max)))
+   styles))
+
+(defun dsh-bridge-test--latex-segment-spans (text &optional styles)
+  "Insert TEXT as one reply segment and return its equation spans.
+This goes through `dsh-bridge--view-insert-segment', so it also
+exercises the fenced-code isolation that precedes equation scanning."
+  (dsh-bridge-test--latex-collect
+   (lambda ()
+     (dsh-bridge-view-mode)
+     (let ((inhibit-read-only t))
+       (dsh-bridge--view-insert-segment
+        (list (cons 'text text) (cons 'time 1000) (cons 'step 1)))))
+   styles))
 
 (defun dsh-bridge-test--latex-sources (text &optional styles)
-  "Return the SOURCE fields of the equations found in TEXT."
-  (mapcar (lambda (record) (nth 3 record))
-          (dsh-bridge-test--latex-scan text styles)))
+  "Return the TeX sources of the equations found in TEXT."
+  (mapcar (lambda (span) (nth 5 span))
+          (dsh-bridge-test--latex-spans text styles)))
+
+(defun dsh-bridge-test--latex-segment-sources (text &optional styles)
+  "Return the TeX sources of the equations found in segment TEXT."
+  (mapcar (lambda (span) (nth 5 span))
+          (dsh-bridge-test--latex-segment-spans text styles)))
 
 (ert-deftest dsh-bridge-view-latex-disabled ()
-  (let ((dsh-bridge-view-latex nil))
-    (should-not (dsh-bridge--latex-scan "\\(x\\)")))
-  (should-not (dsh-bridge-test--latex-scan "\\(x\\)" '(unknown-style))))
+  (let ((spans nil)
+        (dsh-bridge-view-latex nil)
+        (dsh-bridge-view-latex-delimiters dsh-bridge-test--latex-styles))
+    (with-temp-buffer
+      (insert "\\(x\\)")
+      (cl-letf (((symbol-function 'dsh-bridge-extras-latex-annotate)
+                 (lambda (&rest _) (setq spans t))))
+        (dsh-bridge--latex-tag-equations (point-max))))
+    (should-not spans))
+  ;; Unknown symbols are ignored.
+  (should-not (dsh-bridge-test--latex-spans "\\(x\\)" '(unknown-style))))
 
-(ert-deftest dsh-bridge-view-latex-record-shape ()
-  (let* ((text "foo \\(x\\) bar")
-         (record (car (dsh-bridge-test--latex-scan text))))
-    (should (equal record '(4 9 nil "x" t)))
-    (should (equal (substring text (nth 0 record) (nth 1 record))
-                   "\\(x\\)")))
+(ert-deftest dsh-bridge-view-latex-span-shape ()
+  "A span records the whole delimited text and the inner TeX."
+  (let ((span (car (dsh-bridge-test--latex-spans "foo \\(x\\) bar"))))
+    (should (equal (nth 4 span) "\\(x\\)"))
+    (should (equal (nth 5 span) "x")))
   (should (equal (dsh-bridge-test--latex-sources
                   "a \\(x\\) b\n$$y$$\n\\[z\\]")
                  '("x" "y" "z"))))
@@ -14858,18 +14920,18 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
 (ert-deftest dsh-bridge-view-latex-styles ()
   (should (equal (dsh-bridge-test--latex-sources "\\(x\\)" '(inline-paren))
                  '("x")))
-  (should-not (dsh-bridge-test--latex-scan "\\(x\\)" '(display-bracket)))
+  (should-not (dsh-bridge-test--latex-spans "\\(x\\)" '(display-bracket)))
   (should (equal (dsh-bridge-test--latex-sources "\\[x\\]" '(display-bracket))
                  '("x")))
   (should (equal (dsh-bridge-test--latex-sources "$$x$$" '(display-dollar))
                  '("x")))
   (should (equal (dsh-bridge-test--latex-sources "$x$" '(inline-dollar))
                  '("x")))
-  (should-not (dsh-bridge-test--latex-scan "$x$"))
+  (should-not (dsh-bridge-test--latex-spans "$x$"))
   (should (equal (dsh-bridge-test--latex-sources
                   "\\begin{align}x\\end{align}" '(display-environment))
                  '("\\begin{align}x\\end{align}")))
-  (should-not (dsh-bridge-test--latex-scan
+  (should-not (dsh-bridge-test--latex-spans
                "\\begin{align}x\\end{align}" '(display-bracket)))
   ;; Unknown symbols are ignored wherever they appear in the list.
   (should (equal (dsh-bridge-test--latex-sources
@@ -14883,12 +14945,12 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
   ;; Inline math may cross line endings but never a blank line.
   (should (equal (dsh-bridge-test--latex-sources "\\(x\ny\nz\\)")
                  '("x\ny\nz")))
-  (should-not (dsh-bridge-test--latex-scan "\\(x\n\ny\\)"))
-  (should-not (dsh-bridge-test--latex-scan "\\(\\)"))
-  (should-not (dsh-bridge-test--latex-scan "\\( \\)"))
+  (should-not (dsh-bridge-test--latex-spans "\\(x\n\ny\\)"))
+  (should-not (dsh-bridge-test--latex-spans "\\(\\)"))
+  (should-not (dsh-bridge-test--latex-spans "\\( \\)"))
   ;; Escape parity applies to opening and closing delimiters.
-  (should-not (dsh-bridge-test--latex-scan "\\\\(x\\)"))
-  (should-not (dsh-bridge-test--latex-scan "\\(a\\\\)"))
+  (should-not (dsh-bridge-test--latex-spans "\\\\(x\\)"))
+  (should-not (dsh-bridge-test--latex-spans "\\(a\\\\)"))
   (should (equal (dsh-bridge-test--latex-sources
                   (concat (make-string 3 ?\\) "(x\\)"))
                  '("x"))))
@@ -14897,39 +14959,51 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
   (should (equal (dsh-bridge-test--latex-sources "\\[x\\]") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "  \\[x\\]") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "   $$x$$") '("x")))
-  (should-not (dsh-bridge-test--latex-scan "    \\[x\\]"))
-  (should-not (dsh-bridge-test--latex-scan "x \\[y\\]"))
-  (should-not (dsh-bridge-test--latex-scan "\\[x\\] trailing"))
+  (should-not (dsh-bridge-test--latex-spans "    \\[x\\]"))
+  (should-not (dsh-bridge-test--latex-spans "x \\[y\\]"))
+  (should-not (dsh-bridge-test--latex-spans "\\[x\\] trailing"))
   (should (equal (dsh-bridge-test--latex-sources "\\[x\\]  ") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "\\[x\n\ny\\]")
                  '("x\n\ny")))
-  (should-not (dsh-bridge-test--latex-scan "\\[x\\] \\[y\\]"))
-  (should-not (dsh-bridge-test--latex-scan "$$$x$$$"))
-  (should-not (dsh-bridge-test--latex-scan "$$x$$ trailing"))
-  (should-not (dsh-bridge-test--latex-scan "$$x$$ $$y$$"))
-  (should-not (dsh-bridge-test--latex-scan "$$x"))
-  (should-not (dsh-bridge-test--latex-scan "$$\n$$"))
+  (should-not (dsh-bridge-test--latex-spans "\\[x\\] \\[y\\]"))
+  (should-not (dsh-bridge-test--latex-spans "$$$x$$$"))
+  (should-not (dsh-bridge-test--latex-spans "$$x$$ trailing"))
+  (should-not (dsh-bridge-test--latex-spans "$$x$$ $$y$$"))
+  (should-not (dsh-bridge-test--latex-spans "$$x"))
+  (should-not (dsh-bridge-test--latex-spans "$$\n$$"))
   (should (equal (dsh-bridge-test--latex-sources "$$100\\$$$")
                  '("100\\$")))
   (should (equal (dsh-bridge-test--latex-sources "\\[x \\\\] y\\]")
                  '("x \\\\] y"))))
 
+(ert-deftest dsh-bridge-view-latex-display-precedes-inline ()
+  "A display form beginning a line wins over inline math inside it."
+  (let ((spans (dsh-bridge-test--latex-spans "\\[x \\(y\\) z\\]")))
+    (should (= (length spans) 1))
+    (should (equal (nth 5 (car spans)) "x \\(y\\) z")))
+  ;; Inline math between display forms is scanned in position order.
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\[x\\]\nand \\(y\\)\n$$z$$")
+                 '("x" "y" "z"))))
+
 (ert-deftest dsh-bridge-view-latex-skips-code ()
+  ;; Fenced blocks are isolated by `dsh-bridge--view-insert-segment'
+  ;; before either scanner runs.
   (dolist (text '("```\n\\(x\\)\n```"
                   "```tex\n\\(x\\)\n```"
                   "~~~\n\\(x\\)\n~~~"
-                  "````\n\\(x\\)\n```"
-                  "    \\(x\\)"
-                  "\t\\(x\\)"
-                  "`\\(x\\)`"
-                  "`` \\(x\\) ``"))
-    (should-not (dsh-bridge-test--latex-scan text)))
+                  "````\n\\(x\\)\n```"))
+    (should-not (dsh-bridge-test--latex-segment-spans text)))
   ;; An unclosed fence consumes the rest of the segment.
-  (should-not (dsh-bridge-test--latex-scan "```\n\\(x\\)"))
+  (should-not (dsh-bridge-test--latex-segment-spans "```\n\\(x\\)"))
   ;; A closed fence ends the code region.
-  (should (equal (dsh-bridge-test--latex-sources
+  (should (equal (dsh-bridge-test--latex-segment-sources
                   "```\nno math\n```\n\\(x\\)")
                  '("x")))
+  ;; Indented code and single-line backtick spans are skipped in the
+  ;; fence-free region as well.
+  (dolist (text '("    \\(x\\)" "\t\\(x\\)" "`\\(x\\)`" "`` \\(x\\) ``"))
+    (should-not (dsh-bridge-test--latex-spans text)))
   ;; An unclosed backtick run is literal; math after it is scanned.
   (should (equal (dsh-bridge-test--latex-sources "`\\(x\\)") '("x")))
   ;; Multi-line backtick spans are not tracked (an accepted false positive).
@@ -14944,28 +15018,28 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
                   '(inline-dollar))
                  '("x")))
   ;; A blockquoted fence is not recognized, so its math is scanned.
-  (should (equal (dsh-bridge-test--latex-sources
+  (should (equal (dsh-bridge-test--latex-segment-sources
                   "> ```\n> \\(x\\)\n> ```")
                  '("x"))))
 
 (ert-deftest dsh-bridge-view-latex-inline-dollar ()
-  (should-not (dsh-bridge-test--latex-scan "$x$"))
+  (should-not (dsh-bridge-test--latex-spans "$x$"))
   (should (equal (dsh-bridge-test--latex-sources "$x$" '(inline-dollar))
                  '("x")))
   ;; `$5$' remains ambiguous and is treated as math.
   (should (equal (dsh-bridge-test--latex-sources "$5$" '(inline-dollar))
                  '("5")))
-  (should-not (dsh-bridge-test--latex-scan
+  (should-not (dsh-bridge-test--latex-spans
                "costs $5 and $10 total" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-scan "a$x$ b" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-scan "$ x$" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-scan "$x $" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-scan "$x$5" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-scan "\\$x\\$" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-scan "$x\n\ny$" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-spans "a$x$ b" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-spans "$ x$" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-spans "$x $" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-spans "$x$5" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-spans "\\$x\\$" '(inline-dollar)))
+  (should-not (dsh-bridge-test--latex-spans "$x\n\ny$" '(inline-dollar)))
   (should (equal (dsh-bridge-test--latex-sources "$x\ny$" '(inline-dollar))
                  '("x\ny")))
-  (should-not (dsh-bridge-test--latex-scan "$$x$$" '(inline-dollar))))
+  (should-not (dsh-bridge-test--latex-spans "$$x$$" '(inline-dollar))))
 
 (ert-deftest dsh-bridge-view-latex-environments ()
   (dolist (name '("equation" "equation*" "align" "align*"
@@ -14975,23 +15049,24 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
     (let ((text (format "\\begin{%s}x=1\\end{%s}" name name)))
       (should (equal (dsh-bridge-test--latex-sources text) (list text)))))
   ;; `displaymath', unsupported names, and uppercase names stay literal.
-  (should-not (dsh-bridge-test--latex-scan
+  (should-not (dsh-bridge-test--latex-spans
                "\\begin{displaymath}x\\end{displaymath}"))
-  (should-not (dsh-bridge-test--latex-scan
+  (should-not (dsh-bridge-test--latex-spans
                "\\begin{displaymath*}x\\end{displaymath*}"))
-  (should-not (dsh-bridge-test--latex-scan
+  (should-not (dsh-bridge-test--latex-spans
                "\\begin{pmatrix}1\\end{pmatrix}"))
-  (should-not (dsh-bridge-test--latex-scan "\\begin{ALIGN}x\\end{ALIGN}"))
+  (should-not (dsh-bridge-test--latex-spans "\\begin{ALIGN}x\\end{ALIGN}"))
   ;; The first own end at line end closes; nesting is not counted.
-  (should-not (dsh-bridge-test--latex-scan
+  (should-not (dsh-bridge-test--latex-spans
                "\\begin{align}\\begin{align}x\\end{align}\\end{align}"))
   (should (equal (dsh-bridge-test--latex-sources
                   "\\begin{align}x\\end{gather}\\end{align}")
                  '("\\begin{align}x\\end{gather}\\end{align}")))
-  (should-not (dsh-bridge-test--latex-scan "\\begin{align}x\\end{align} y"))
-  (should-not (dsh-bridge-test--latex-scan
+  (should-not (dsh-bridge-test--latex-spans
+               "\\begin{align}x\\end{align} y"))
+  (should-not (dsh-bridge-test--latex-spans
                "prose \\begin{align}x\\end{align}"))
-  (should-not (dsh-bridge-test--latex-scan "\\begin{align}\\end{align}"))
+  (should-not (dsh-bridge-test--latex-spans "\\begin{align}\\end{align}"))
   ;; An environment inside a delimited form inherits the delimiter's rules.
   (should (equal (dsh-bridge-test--latex-sources
                   "$$\\begin{align}x\\end{align}$$")
@@ -15000,41 +15075,16 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
                   "\\begin{align}x\n\ny\\end{align}")
                  '("\\begin{align}x\n\ny\\end{align}"))))
 
-(ert-deftest dsh-bridge-view-latex-tag-and-size-cap ()
-  (dolist (text '("\\(x \\tag{1}\\)"
-                  "\\(\\text{\\tag}\\)"
-                  "\\(x \\tag\\)"
-                  "$$x \\tag{1}$$"
-                  "\\begin{align}x\\tag{1}\\end{align}"))
-    (let ((records (dsh-bridge-test--latex-scan text)))
-      (should (= (length records) 1))
-      (should-not (nth 4 (car records)))))
-  ;; A longer control word is not a `\tag' control sequence.
-  (should (nth 4 (car (dsh-bridge-test--latex-scan "\\(\\tagged\\)"))))
-  ;; Widen the scanner's span cap just enough to reach the closer of
-  ;; an over-cap \(...\) body.
-  (let* ((dsh-bridge--latex-max-span (+ dsh-bridge--latex-max-chars 4))
-         (at-cap (dsh-bridge-test--latex-scan
-                  (concat "\\("
-                          (make-string dsh-bridge--latex-max-chars ?x)
-                          "\\)")))
-         (over-cap (dsh-bridge-test--latex-scan
-                    (concat "\\("
-                            (make-string (1+ dsh-bridge--latex-max-chars) ?x)
-                            "\\)"))))
-    (should (nth 4 (car at-cap)))
-    (should-not (nth 4 (car over-cap)))))
-
 (ert-deftest dsh-bridge-view-latex-max-span ()
   ;; A closer beyond the per-candidate search limit stays literal.
   (let ((dsh-bridge--latex-max-span 8))
-    (should-not (dsh-bridge-test--latex-scan
+    (should-not (dsh-bridge-test--latex-spans
                  (concat "\\[\n" (make-string 20 ?x) "\n\\]")))
     (should (equal (dsh-bridge-test--latex-sources "\\[x\\]") '("x")))))
 
 (ert-deftest dsh-bridge-view-latex-code-span-exact-runs ()
-  (should-not (dsh-bridge-test--latex-scan "`foo``` \\(x\\)`"))
-  (should-not (dsh-bridge-test--latex-scan "``foo` \\(x\\)``"))
+  (should-not (dsh-bridge-test--latex-spans "`foo``` \\(x\\)`"))
+  (should-not (dsh-bridge-test--latex-spans "``foo` \\(x\\)``"))
   (should (equal (dsh-bridge-test--latex-sources
                   "`foo``` \\(x\\)` \\(y\\)")
                  '("y"))))
@@ -15051,7 +15101,7 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
                  '("y")))
   ;; Recovering other inline math must not resurrect failed display dollars.
   (dolist (text '("$$x$$ trailing" "$$5 and $$10" "$$x$$ $$y$$"))
-    (should-not (dsh-bridge-test--latex-scan
+    (should-not (dsh-bridge-test--latex-spans
                  text '(inline-paren display-dollar inline-dollar)))))
 
 ;;; The settled-web fixture corpus from math-view-plan.md
@@ -15060,25 +15110,25 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
   (should (equal (dsh-bridge-test--latex-sources
                   "Inline \\(x\\) and mid \\[ y \\] bar.")
                  '("x")))
-  (should-not (dsh-bridge-test--latex-scan "\\[ x \\] trailing"))
-  (should-not (dsh-bridge-test--latex-scan "$$$\\theta$$$"))
-  (should-not (dsh-bridge-test--latex-scan "$$5 and $$10"))
-  (should-not (dsh-bridge-test--latex-scan
+  (should-not (dsh-bridge-test--latex-spans "\\[ x \\] trailing"))
+  (should-not (dsh-bridge-test--latex-spans "$$$\\theta$$$"))
+  (should-not (dsh-bridge-test--latex-spans "$$5 and $$10"))
+  (should-not (dsh-bridge-test--latex-spans
                "costs $5 and $10 total" '(inline-dollar)))
   (should (equal (dsh-bridge-test--latex-sources "prose\n$$x$$") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "  \\[x\\]") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "   $$x$$") '("x")))
-  (should-not (dsh-bridge-test--latex-scan "    \\[x\\]"))
+  (should-not (dsh-bridge-test--latex-spans "    \\[x\\]"))
   (should (equal (dsh-bridge-test--latex-sources "\\[x\n\\]") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "\\(x\ny\\)") '("x\ny")))
-  (should-not (dsh-bridge-test--latex-scan "\\(x\n\ny\\)"))
-  (should-not (dsh-bridge-test--latex-scan "\\[x"))
-  (should-not (dsh-bridge-test--latex-scan "$$x"))
-  (should-not (dsh-bridge-test--latex-scan "$$\n$$"))
-  (should-not (dsh-bridge-test--latex-scan "\\(\\)"))
-  (should-not (dsh-bridge-test--latex-scan "$$x$$ trailing"))
-  (should-not (dsh-bridge-test--latex-scan "$$x$$ $$y$$"))
-  (should-not (dsh-bridge-test--latex-scan "\\\\(x\\)"))
+  (should-not (dsh-bridge-test--latex-spans "\\(x\n\ny\\)"))
+  (should-not (dsh-bridge-test--latex-spans "\\[x"))
+  (should-not (dsh-bridge-test--latex-spans "$$x"))
+  (should-not (dsh-bridge-test--latex-spans "$$\n$$"))
+  (should-not (dsh-bridge-test--latex-spans "\\(\\)"))
+  (should-not (dsh-bridge-test--latex-spans "$$x$$ trailing"))
+  (should-not (dsh-bridge-test--latex-spans "$$x$$ $$y$$"))
+  (should-not (dsh-bridge-test--latex-spans "\\\\(x\\)"))
   ;; Container and table math is scanned, as on the web.
   (should (equal (dsh-bridge-test--latex-sources "> \\(x\\)") '("x")))
   (should (equal (dsh-bridge-test--latex-sources
@@ -15089,10 +15139,9 @@ STYLES defaults to `dsh-bridge-test--latex-styles'."
                   "\\begin{align}x\\end{align}")
                  '("\\begin{align}x\\end{align}")))
   ;; Sources are trimmed, but the full delimited span is recorded.
-  (let* ((text "\\[\n  x  \n\\]")
-         (record (car (dsh-bridge-test--latex-scan text))))
-    (should (equal (nth 3 record) "x"))
-    (should (equal (substring text (nth 0 record) (nth 1 record)) text))))
+  (let ((span (car (dsh-bridge-test--latex-spans "\\[\n  x  \n\\]"))))
+    (should (equal (nth 5 span) "x"))
+    (should (equal (nth 4 span) "\\[\n  x  \n\\]"))))
 
 (provide 'dsh-bridge-tests)
 ;;; dsh-bridge-tests.el ends here

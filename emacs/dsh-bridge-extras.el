@@ -933,78 +933,80 @@ Each value is a plist with :image, :bytes, and :serial.")
   :doc "Keymap on a DSH-View LaTeX span overlay."
   "C-c C-w" #'dsh-bridge-extras-latex-copy-source)
 
-(defun dsh-bridge-extras-latex-annotate (start end records)
-  "Tag the LaTeX spans in RECORDS between START and END.
-START and END delimit the just-inserted reply segment; each RECORD's BEG
-and END are offsets into it.  Each span gets a `dsh-bridge-latex'
-property and an overlay with `help-echo', `mouse-face', and the
-copy-source keymap.  Renderable spans are queued for the host renderer;
-the buffer text is not changed.
+(defconst dsh-bridge-extras--latex-inline-openers '("$" "\\(")
+  "Span openers whose source is inline, as opposed to display, math.")
+
+(defun dsh-bridge-extras-latex-annotate (block-beg eqn-beg eqn-end block-end)
+  "Tag the LaTeX span between BLOCK-BEG and BLOCK-END.
+BLOCK-BEG through BLOCK-END covers the equation and its delimiters; that
+is the text the overlay covers and the copy-source command yields.
+EQN-BEG and EQN-END delimit the TeX source inside it, which excludes the
+delimiters except for a display environment, whose delimiters are part
+of the source.
+
+The span gets a `dsh-bridge-latex' property and an overlay with
+`help-echo', `mouse-face', and the copy-source keymap.  Renderable spans
+are queued for the host renderer; the buffer text is not changed.
 
 On failure, signal `dsh-bridge-extras-latex-error' after removing any
-properties and overlays already added."
-  (let ((spans nil))
-    ;; Validate every span first, so a bad record changes nothing.
-    (dolist (record records)
-      (let ((from (+ start (nth 0 record)))
-            (to (+ start (nth 1 record))))
-        (unless (and (<= start from) (< from to) (<= to end))
-          (signal 'dsh-bridge-extras-latex-error
-                  (list "equation span out of range")))
-        (push (list from to record) spans)))
-    (setq spans (nreverse spans))
-    (add-hook 'kill-buffer-hook
-              #'dsh-bridge-extras--latex-reap-buffer nil t)
-    (let ((inhibit-read-only t)
-          (created nil))
-      (condition-case err
-          (progn
-            (dolist (span spans)
-              (let* ((from (nth 0 span))
-                     (to (nth 1 span))
-                     (record (nth 2 span))
-                     (source (buffer-substring-no-properties from to))
-                     (id (setq dsh-bridge-extras--latex-next-id
-                               (1+ dsh-bridge-extras--latex-next-id)))
-                     (plist (list :id id :source source
-                                  :tex (nth 3 record)
-                                  :display (nth 2 record)
-                                  :renderable (nth 4 record)))
-                     (overlay (make-overlay from to)))
-                ;; Track the overlay before doing anything else that
-                ;; could signal, so the cleanup below can delete it.
-                (push (cons id overlay) created)
-                (overlay-put overlay 'dsh-bridge-latex plist)
-                (put-text-property from to 'dsh-bridge-latex plist)
-                (overlay-put overlay 'help-echo source)
-                (overlay-put overlay 'mouse-face 'highlight)
-                (overlay-put overlay 'keymap dsh-bridge-extras--latex-keymap)
-                ;; A rebuilt view erases the text; do not leave the old
-                ;; overlay covering whatever is rendered in its place.
-                (overlay-put overlay 'evaporate t)
-                ;; Source-only spans are never requested or completed;
-                ;; registering them would only retain their state.
-                (when (nth 4 record)
-                  (puthash id (cons overlay plist)
-                           dsh-bridge-extras--latex-registry)
-                  ;; Do not request work the display cannot show; the span
-                  ;; keeps its source and tooltip.
-                  (when (dsh-bridge-extras--latex-display-supported-p)
-                    (dsh-bridge-extras--latex-enqueue
-                     (nth 3 record) (nth 2 record) id)))))
-            (dolist (entry created)
-              (dsh-bridge-extras--latex-apply-cached (car entry)))
-            t)
-        (error
-         (dolist (entry created)
-           (remhash (car entry) dsh-bridge-extras--latex-registry)
-           (delete-overlay (cdr entry))
-           (dsh-bridge-extras--latex-dequeue (car entry)))
-         (dolist (span spans)
-           (remove-text-properties
-            (nth 0 span) (nth 1 span)
-            (list 'dsh-bridge-latex nil)))
-         (signal (car err) (cdr err)))))))
+property and overlay already added."
+  (unless (and (integer-or-marker-p block-beg)
+               (integer-or-marker-p eqn-beg)
+               (integer-or-marker-p eqn-end)
+               (integer-or-marker-p block-end)
+               (<= (point-min) block-beg)
+               (<= block-beg eqn-beg)
+               (< eqn-beg eqn-end)
+               (<= eqn-end block-end)
+               (<= block-end (point-max)))
+    (signal 'dsh-bridge-extras-latex-error
+            (list "equation span out of range")))
+  (add-hook 'kill-buffer-hook
+            #'dsh-bridge-extras--latex-reap-buffer nil t)
+  (let* ((source (buffer-substring-no-properties block-beg block-end))
+         (tex (string-trim
+               (buffer-substring-no-properties eqn-beg eqn-end)))
+         (display (not (member (buffer-substring-no-properties
+                                block-beg eqn-beg)
+                               dsh-bridge-extras--latex-inline-openers)))
+         (renderable (and (not (let ((case-fold-search nil))
+                                 (string-match-p dsh-bridge--latex-tag-re
+                                                 tex)))
+                          (<= (length tex) dsh-bridge--latex-max-chars)))
+         (id (setq dsh-bridge-extras--latex-next-id
+                   (1+ dsh-bridge-extras--latex-next-id)))
+         (plist (list :id id :source source :tex tex
+                      :display display :renderable renderable))
+         (overlay (make-overlay block-beg block-end))
+         (inhibit-read-only t))
+    (condition-case err
+        (progn
+          (overlay-put overlay 'dsh-bridge-latex plist)
+          (put-text-property block-beg block-end 'dsh-bridge-latex plist)
+          (overlay-put overlay 'help-echo source)
+          (overlay-put overlay 'mouse-face 'highlight)
+          (overlay-put overlay 'keymap dsh-bridge-extras--latex-keymap)
+          ;; A rebuilt view erases the text; do not leave the old
+          ;; overlay covering whatever is rendered in its place.
+          (overlay-put overlay 'evaporate t)
+          ;; Source-only spans are never requested or completed;
+          ;; registering them would only retain their state.
+          (when renderable
+            (puthash id (cons overlay plist)
+                     dsh-bridge-extras--latex-registry)
+            ;; Do not request work the display cannot show; the span
+            ;; keeps its source and tooltip.
+            (when (dsh-bridge-extras--latex-display-supported-p)
+              (dsh-bridge-extras--latex-enqueue tex display id)))
+          (dsh-bridge-extras--latex-apply-cached id)
+          t)
+      (error
+       (remhash id dsh-bridge-extras--latex-registry)
+       (delete-overlay overlay)
+       (dsh-bridge-extras--latex-dequeue id)
+       (remove-text-properties block-beg block-end
+                               (list 'dsh-bridge-latex nil))
+       (signal (car err) (cdr err))))))
 
 (defun dsh-bridge-extras-latex-reap (buffer)
   "Discard every LaTeX span overlay and ID belonging to BUFFER.

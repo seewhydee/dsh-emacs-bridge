@@ -1110,36 +1110,42 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
                  (lambda (&rest _) (error "boom"))))
         (should-error
          (dsh-bridge-extras-latex-annotate
-          1 9 (list (list 2 4 nil "x" t)))))
+          2 3 4 5)))
       (should-not (overlays-in (point-min) (point-max)))
       (should-not (text-properties-at 3))
       (should (= (hash-table-count dsh-bridge-extras--latex-registry)
                  before)))))
 
-(ert-deftest dsh-bridge-extras-latex-annotate-rejects-bad-records ()
-  "A bad record changes neither text nor presentation."
+(ert-deftest dsh-bridge-extras-latex-annotate-rejects-bad-spans ()
+  "A bad span changes neither text nor presentation."
   (with-temp-buffer
     (insert "abcdefgh")
     (should-error
      (dsh-bridge-extras-latex-annotate
-      1 9 (list (list 0 3 nil "ok" t) (list 4 100 nil "bad" t)))
+      2 4 3 5)
      :type 'dsh-bridge-extras-latex-error)
     (should (equal (buffer-string) "abcdefgh"))
-    (should-not (text-properties-at 1))
-    (should-not (overlays-at 1))))
+    (should-not (text-properties-at 2))
+    (should-not (overlays-at 2))
+    ;; An out-of-range end is rejected before anything is created.
+    (should-error
+     (dsh-bridge-extras-latex-annotate 2 2 100 100)
+     :type 'dsh-bridge-extras-latex-error)
+    (should-not (overlays-in (point-min) (point-max)))))
 
 (ert-deftest dsh-bridge-extras-latex-missing-companion-leaves-source ()
   "The baseline leaves the segment untagged when the companion is unavailable."
   (with-temp-buffer
-    (cl-letf (((symbol-function 'dsh-bridge--latex-ensure-extras)
-               (lambda () nil)))
+    (cl-letf (((symbol-function 'require)
+               (lambda (&rest _) nil)))
       (dsh-bridge-extras-tests--latex-fill "\\(x\\)"))
     (should (equal (buffer-string) "\\(x\\)\n\n"))
     (should-not (dsh-bridge-extras-tests--latex-spans)))
   ;; A load error is caught the same way.
   (with-temp-buffer
-    (cl-letf (((symbol-function 'dsh-bridge--latex-ensure-extras)
-               (lambda () (signal 'file-missing '("dsh-bridge-extras")))))
+    (cl-letf (((symbol-function 'require)
+               (lambda (&rest _)
+                 (signal 'file-missing '("dsh-bridge-extras")))))
       (dsh-bridge-extras-tests--latex-fill "\\(x\\)"))
     (should (equal (buffer-string) "\\(x\\)\n\n"))))
 

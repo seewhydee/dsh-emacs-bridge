@@ -3400,6 +3400,11 @@ protect it from further Markdown interpretation."
 		    " " "")))
       (concat fence pad text pad fence))))
 
+(defconst dsh-bridge--view-fence-open-re
+  "^[ \t]*\\(```+\\|~~~+\\).*"
+  "Regexp matching the start of a fenced Markdown code block.
+The first subexpression matches the fence characters (e.g. ```).")
+
 (defun dsh-bridge--view-insert-segment (segment)
   "Insert the text for reply SEGMENT.
 The text offered by the model is trimmed of trailing/leading whitespace,
@@ -3424,9 +3429,35 @@ then the trimmed text, followed by two newlines (i.e., a blank line)."
 	(add-text-properties start end
 			     (list 'dsh-bridge-view-segment
 				   (dsh-bridge--view-segment-key segment)))
-	;; Tag LaTeX spans first to skip them during link scanning.
-	(dsh-bridge--latex-annotate start end)
-	(dsh-bridge--view-tag-links start end)))))
+	;; Scan for code fences, then tag LaTeX equations and/or links
+	;; outside those blocks.  A fenced block closes on a line
+	;; starting with a run of the same character at least as long
+	;; as the opener's.
+	(save-excursion
+	  (let ((part-beg start)
+		part-end)
+	    (while (and part-beg (> end part-beg))
+	      (goto-char part-beg)
+	      ;; Set PART-END to the end of the region to scan (END or
+	      ;; the start of a found block fence), and PART-BEG to
+	      ;; the start of the *next* part (after closer) or nil.
+	      (save-excursion
+		(if (re-search-forward dsh-bridge--view-fence-open-re end t)
+		    (let ((close-re (concat "^[ \t]*"
+					    (match-string 1)
+					    "[ \t]*")))
+		      (setq part-end (match-beginning 0))
+		      (if (re-search-forward close-re end t)
+			  ;; Resume at the next line; the close line itself
+			  ;; is not scanned.
+			  (setq part-beg (min end
+					      (save-excursion
+						(goto-char (match-end 0))
+						(line-beginning-position 2))))
+			(setq part-beg nil)))
+		  (setq part-beg nil part-end end)))
+	      (dsh-bridge--latex-tag-equations part-end)
+	      (dsh-bridge--view-tag-links part-end))))))))
 
 (defun dsh-bridge--view-insert-thinking (activity)
   "Insert thinking ACTIVITY in the DSH-View buffer.
@@ -4462,10 +4493,12 @@ The await segment appears while a question or approval is pending."
 ;;; LaTeX in DSH-View buffers
 
 ;; We scan for equations in DSH-View reply segments, to be replaced
-;; with rendered images.  For speed, the scanning uses a relatively
-;; simple approach of finding delimiters while bypassing fenced code
-;; blocks (see `dsh-bridge--latex-scan'), rather than attempting to
-;; parse Markdown.  The occasional false positive is acceptable.
+;; with rendered images.  `dsh-bridge--view-insert-segment' has already
+;; isolated the regions outside fenced code blocks, so the scanner only
+;; has to avoid the remaining code forms: indented code and single-line
+;; backtick spans.  For speed, it finds delimiters directly in the
+;; buffer rather than attempting to parse Markdown.  The occasional
+;; false positive is acceptable.
 
 (defconst dsh-bridge--latex-max-chars 2500
   "Maximum source length, in characters, of a renderable equation.")
@@ -4487,300 +4520,106 @@ Group 1 is the environment name, including a trailing star when present.")
   "\\\\tag\\(?:\\'\\|[^[:alpha:]]\\)"
   "Regexp matching a TeX \\tag control sequence in an equation source.")
 
-(defconst dsh-bridge--latex-fence-open-re
-  "\\`[ ]\\{0,3\\}\\(`\\{3,\\}\\|~\\{3,\\}\\)"
-  "Regexp matching a fenced code opener, capturing its fence run.")
-
-(defconst dsh-bridge--latex-fence-close-re
-  "\\`[ ]\\{0,3\\}\\(`\\{3,\\}\\|~\\{3,\\}\\)[ \t]*\\'"
-  "Regexp matching a fenced code closer, capturing its fence run.")
-
-(defun dsh-bridge--latex-styles ()
-  "Return the enabled LaTeX delimiter styles, or nil."
-  (let ((value dsh-bridge-view-latex-delimiters))
-    (and (listp value)
-         (seq-filter (lambda (style) (memq style value))
-                     '(inline-paren display-bracket display-dollar
-                       display-environment inline-dollar)))))
-
-(defun dsh-bridge--latex-has-opener-p (text styles)
-  "Return non-nil when TEXT contains an opening delimiter for STYLES."
-  (or (and (memq 'inline-dollar styles) (string-search "$" text))
-      (and (memq 'display-dollar styles) (string-search "$$" text))
-      (and (memq 'inline-paren styles) (string-search "\\(" text))
-      (and (memq 'display-bracket styles) (string-search "\\[" text))
-      (and (memq 'display-environment styles) (string-search "\\begin{" text))))
-
-(defun dsh-bridge--latex-escaped-p (text pos)
-  "Return non-nil if the character at POS in TEXT is backslash-escaped.
+(defun dsh-bridge--latex-escaped-at-p (position)
+  "Return non-nil if the character at POSITION is backslash-escaped.
 A character is escaped when an odd number of consecutive backslashes
 immediately precede it."
-  (let ((count 0)
-        (index (1- pos)))
-    (while (and (>= index 0) (eq (aref text index) ?\\))
-      (setq count (1+ count)
-            index (1- index)))
+  (let ((count 0))
+    (save-excursion
+      (goto-char position)
+      (while (eq (char-before) ?\\)
+        (setq count (1+ count))
+        (backward-char)))
     (= (mod count 2) 1)))
 
-(defun dsh-bridge--latex-lines (text)
-  "Classify TEXT into a vector of [START END CODE] line records.
-CODE covers fenced and indented code; an unclosed fence consumes the
-rest of the segment.  Fences inside containers are not recognized."
-  (let ((pos 0)
-        (length (length text))
-        (fence nil)
-        lines)
-    (while (< pos length)
-      (let* ((newline (string-search "\n" text pos))
-             (end (or newline length))
-             (line (substring text pos end))
-             (code nil))
-        (cond
-         (fence
-          (setq code t)
-          (when (string-match dsh-bridge--latex-fence-close-re line)
-            (let ((char (aref line (match-beginning 1)))
-                  (run (- (match-end 1) (match-beginning 1))))
-              (when (and (eq char (car fence))
-                         (>= run (cdr fence)))
-                (setq fence nil)))))
-         ((string-match dsh-bridge--latex-fence-open-re line)
-          (setq code t
-                fence (cons (aref line (match-beginning 1))
-                            (- (match-end 1) (match-beginning 1)))))
-         ((string-match-p "\\`\\(?:    \\|\t\\)" line)
-          (setq code t)))
-        (push (vector pos end code) lines)
-        (setq pos (if newline (1+ newline) length))))
-    (vconcat (nreverse lines))))
+(defun dsh-bridge--latex-blank-p (beg end)
+  "Return non-nil when the buffer text between BEG and END is whitespace."
+  (save-excursion
+    (goto-char beg)
+    (skip-chars-forward " \t\n\r" end)
+    (= (point) end)))
 
-(defun dsh-bridge--latex-line-index (lines from pos)
-  "Return the index at or after FROM of the line containing POS."
-  (let ((index from)
-        (count (length lines)))
-    (while (and (< index count)
-                (< (aref (aref lines index) 1) pos))
-      (setq index (1+ index)))
-    index))
+(defun dsh-bridge--latex-blank-line-p (beg end)
+  "Return non-nil when a blank line lies between BEG and END."
+  (save-excursion
+    (goto-char beg)
+    (and (re-search-forward "\n[ \t]*\n" end t) t)))
 
-(defun dsh-bridge--latex-code-crossed-p (lines from to-pos)
-  "Return non-nil if a line after FROM, through the one at TO-POS, is code."
-  (let ((index (1+ from))
-        (count (length lines))
-        (hit nil))
-    (while (and (not hit)
-                (< index count)
-                (<= (aref (aref lines index) 0) to-pos))
-      (when (aref (aref lines index) 2)
-        (setq hit t))
-      (setq index (1+ index)))
-    hit))
+(defun dsh-bridge--latex-code-line-p ()
+  "Return non-nil when the current line starts with indented-code whitespace."
+  (looking-at "\\(?:    \\|\t\\)"))
 
-(defun dsh-bridge--latex-find-unescaped (text marker from limit)
-  "Return the first unescaped MARKER in TEXT before LIMIT."
-  (let ((pos from)
-        found)
-    (while (and (not found)
-                (setq pos (string-search marker text pos))
-                (< pos limit))
-      (if (dsh-bridge--latex-escaped-p text pos)
-          (setq pos (1+ pos))
-        (setq found pos)))
-    found))
+(defun dsh-bridge--latex-code-crossed-p (from to)
+  "Return non-nil when an indented-code line lies between FROM and TO.
+Only line starts after the line holding FROM, through TO, are considered,
+so the opener's own line is never treated as code."
+  (save-excursion
+    (goto-char from)
+    (forward-line 1)
+    (and (< (point) to)
+         (re-search-forward "^\\(?:    \\|\t\\)" to t)
+         t)))
 
-(defun dsh-bridge--latex-code-span-end (text pos limit)
-  "Return the end of the backtick span starting at POS.
-A span closes at a later run of the same length before LIMIT.  When no
-closer is found, return the end of the opening run, leaving the rest of
-the line available for scanning.  Multi-line spans are not tracked."
-  (let ((end pos)
-        (run 0))
-    (while (and (< end limit) (eq (aref text end) ?`))
-      (setq end (1+ end)
-            run (1+ run)))
-    (let ((search-from end)
-          close
+(defun dsh-bridge--latex-search-unescaped (marker limit)
+  "Return the start of the first unescaped MARKER starting before LIMIT.
+LIMIT bounds where a match may start; the rest of the match may extend
+past it, as a delimiter's whole text is part of the span.  Return nil
+when there is none.  Search starts at point and leaves point unchanged.
+MARKER is matched literally."
+  (save-excursion
+    (let ((bound (min (point-max) (+ limit (1- (length marker)))))
+          (done nil)
           found)
-      (while (and (not found)
-                  (setq close (string-search "`" text search-from))
-                  (< close limit))
-        (setq search-from close)
-        (while (and (< search-from limit)
-                    (eq (aref text search-from) ?`))
-          (setq search-from (1+ search-from)))
-        (when (= (- search-from close) run)
-          (setq found search-from)))
-      (or found end))))
+      (while (and (not found) (not done) (search-forward marker bound t))
+        (let ((position (match-beginning 0)))
+          (cond
+           ((>= position limit)
+            (setq done t))
+           ((dsh-bridge--latex-escaped-at-p position)
+            (goto-char (1+ position)))
+           (t
+            (setq found position)))))
+      found)))
 
-(defun dsh-bridge--latex-record (beg end display source)
-  "Return a scanner record, or nil for a blank SOURCE."
-  (let ((source (string-trim source)))
-    (unless (string-blank-p source)
-      (let ((renderable (and (not (let ((case-fold-search nil))
-                                    (string-match-p
-                                     dsh-bridge--latex-tag-re source)))
-                             (<= (length source)
-                                 dsh-bridge--latex-max-chars))))
-        (list beg end display source renderable)))))
+(defun dsh-bridge--latex-code-span-end (limit)
+  "Return the end of the backtick span starting at point, bounded by LIMIT.
+A span closes at a later run of the same length.  When no closer is
+found, return the end of the opening run, leaving the rest of the line
+available for scanning.  Multi-line spans are not tracked."
+  (save-excursion
+    (let ((run 0))
+      (while (and (< (point) limit) (eq (char-after) ?`))
+        (forward-char)
+        (setq run (1+ run)))
+      (let ((open-end (point))
+            (from (point))
+            found)
+        (while (and (not found) (< from limit))
+          (goto-char from)
+          (if (not (search-forward "`" limit t))
+              (setq from limit)
+            (let ((start (1- (point))))
+              (while (and (< (point) limit) (eq (char-after) ?`))
+                (forward-char))
+              (if (= (- (point) start) run)
+                  (setq found (point))
+                (setq from (point))))))
+        (or found open-end)))))
 
-(defun dsh-bridge--latex-display (text lines index styles)
-  "Try a display equation at the start of line INDEX.
-Return a record, nil when no display opener is present, or `failed'
-when an opener is present but the form is not valid."
-  (let* ((line (aref lines index))
-         (start (aref line 0))
-         (end (aref line 1))
-         (pos start)
-         (spaces 0))
-    (while (and (< pos end) (eq (aref text pos) ?\s) (< spaces 3))
-      (setq pos (1+ pos)
-            spaces (1+ spaces)))
-    (cond
-     ((and (memq 'display-dollar styles)
-           (< (1+ pos) (length text))
-           (eq (aref text pos) ?\$)
-           (eq (aref text (1+ pos)) ?\$)
-           (or (>= (+ pos 2) (length text))
-               (not (eq (aref text (+ pos 2)) ?\$)))
-           (not (dsh-bridge--latex-escaped-p text pos)))
-      (dsh-bridge--latex-display-delimited
-       text lines index pos (+ pos 2) "$$"))
-     ((and (memq 'display-bracket styles)
-           (< (1+ pos) (length text))
-           (eq (aref text pos) ?\\)
-           (eq (aref text (1+ pos)) ?\[)
-           (not (dsh-bridge--latex-escaped-p text pos)))
-      (dsh-bridge--latex-display-delimited
-       text lines index pos (+ pos 2) "\\]"))
-     ((and (memq 'display-environment styles)
-           (let ((case-fold-search nil))
-             (string-match dsh-bridge--latex-block-re text pos))
-           (= (match-beginning 0) pos)
-           (not (dsh-bridge--latex-escaped-p text pos)))
-      (dsh-bridge--latex-display-environment
-       text lines index pos (match-string 1 text)))
-     (t nil))))
+(defun dsh-bridge--latex-at-line-end-p (position end)
+  "Return non-nil when only blanks separate POSITION from its line end.
+END bounds the check, so a line whose newline lies beyond END counts as
+ended when only blanks remain before END."
+  (save-excursion
+    (goto-char position)
+    (skip-chars-forward " \t" end)
+    (or (>= (point) end) (eolp))))
 
-(defun dsh-bridge--latex-display-delimited
-    (text lines index beg content-start close)
-  "Match a display form delimited by CLOSE, opened at BEG.
-The first unescaped closer must end its line, and no code line may lie
-between the opener and the closer."
-  (let* ((limit (min (length text)
-                     (+ beg dsh-bridge--latex-max-span)))
-         (candidate (dsh-bridge--latex-find-unescaped
-                     text close content-start limit)))
-    (cond
-     ((null candidate) 'failed)
-     ((string-blank-p (substring text content-start candidate)) 'failed)
-     ((not (string-blank-p
-            (substring text (+ candidate (length close))
-                       (or (string-search "\n" text candidate)
-                           (length text)))))
-      'failed)
-     ((dsh-bridge--latex-code-crossed-p lines index candidate) 'failed)
-     (t
-      (dsh-bridge--latex-record
-       beg (+ candidate (length close)) t
-       (substring text content-start candidate))))))
-
-(defun dsh-bridge--latex-display-environment
-    (text lines index beg name)
-  "Match a bare display environment NAME opened at BEG on line INDEX.
-The first `\\end{name}' at line end closes it; nesting is not counted."
-  (let* ((open (concat "\\begin{" name "}"))
-         (close (concat "\\end{" name "}"))
-         (content-start (+ beg (length open)))
-         (limit (min (length text)
-                     (+ beg dsh-bridge--latex-max-span)))
-         (candidate (dsh-bridge--latex-find-unescaped
-                     text close content-start limit)))
-    (cond
-     ((null candidate) 'failed)
-     ((not (string-blank-p
-            (substring text (+ candidate (length close))
-                       (or (string-search "\n" text candidate)
-                           (length text)))))
-      'failed)
-     ((dsh-bridge--latex-code-crossed-p lines index candidate) 'failed)
-     ((string-blank-p (substring text content-start candidate)) 'failed)
-     (t
-      (dsh-bridge--latex-record
-       beg (+ candidate (length close)) t
-       (substring text beg (+ candidate (length close))))))))
-
-(defun dsh-bridge--latex-inline (text lines index pos styles)
-  "Scan line INDEX from POS for the first inline equation.
-Return a record or nil."
-  (let* ((line (aref lines index))
-         (end (aref line 1))
-         (found nil))
-    (while (and (not found) (< pos end))
-      (cond
-       ((eq (aref text pos) ?`)
-        (setq pos (dsh-bridge--latex-code-span-end text pos end)))
-       ((and (memq 'inline-paren styles)
-             (eq (aref text pos) ?\\)
-             (< (1+ pos) end)
-             (eq (aref text (1+ pos)) ?\()
-             (not (dsh-bridge--latex-escaped-p text pos)))
-        (setq found (dsh-bridge--latex-inline-paren
-                     text lines index pos))
-        (unless found
-          (setq pos (+ pos 2))))
-       ((and (memq 'inline-dollar styles)
-             (eq (aref text pos) ?\$)
-             (dsh-bridge--latex-dollar-opener-p text pos))
-        (setq found (dsh-bridge--latex-inline-dollar
-                     text lines index pos))
-        (unless found
-          (setq pos (1+ pos))))
-       (t
-        (setq pos (1+ pos)))))
-    found))
-
-(defun dsh-bridge--latex-inline-paren (text lines index start)
-  "Match an inline \\(...\\) opened at START on line INDEX."
-  (let* ((limit (min (length text)
-                     (+ start dsh-bridge--latex-max-span)))
-         (candidate (dsh-bridge--latex-find-unescaped
-                     text "\\)" (+ start 2) limit)))
-    (when candidate
-      (let ((body (substring text (+ start 2) candidate)))
-        (when (and (not (string-blank-p body))
-                   (not (string-match-p "\n[ \t]*\n" body))
-                   (not (dsh-bridge--latex-code-crossed-p
-                         lines index candidate)))
-          (dsh-bridge--latex-record
-           start (+ candidate 2) nil body))))))
-
-(defun dsh-bridge--latex-inline-dollar (text lines index start)
-  "Match an inline $...$ opened at START on line INDEX."
-  (let* ((limit (min (length text)
-                     (+ start dsh-bridge--latex-max-span)))
-         (pos (1+ start))
-         (candidate nil))
-    (while (and (not candidate)
-                (setq pos (string-search "$" text pos))
-                (< pos limit))
-      (if (dsh-bridge--latex-dollar-close-p text pos)
-          (setq candidate pos)
-        (setq pos (1+ pos))))
-    (when candidate
-      (let ((body (substring text (1+ start) candidate)))
-        (when (and (not (string-blank-p body))
-                   (not (string-match-p "\n[ \t]*\n" body))
-                   (not (dsh-bridge--latex-code-crossed-p
-                         lines index candidate)))
-          (dsh-bridge--latex-record
-           start (1+ candidate) nil body))))))
-
-(defun dsh-bridge--latex-dollar-opener-p (text pos)
-  "Return non-nil when the dollar at POS in TEXT can open inline math."
-  (let* ((length (length text))
-         (previous (and (> pos 0) (aref text (1- pos))))
-         (next (and (< (1+ pos) length) (aref text (1+ pos)))))
-    (and (not (dsh-bridge--latex-escaped-p text pos))
+(defun dsh-bridge--latex-dollar-opener-p (position)
+  "Return non-nil when the dollar at POSITION can open inline math."
+  (let ((next (char-after (1+ position)))
+        (previous (char-before position)))
+    (and (not (dsh-bridge--latex-escaped-at-p position))
          next
          (not (eq next ?\$))
          (not (memq next '(?\s ?\t ?\n ?\r ?\f)))
@@ -4789,104 +4628,225 @@ Return a record or nil."
                        (string-match-p "[[:alnum:]]"
                                        (char-to-string previous))))))))
 
-(defun dsh-bridge--latex-dollar-close-p (text pos)
-  "Return non-nil when the dollar at POS in TEXT can close inline math."
-  (let ((previous (and (> pos 0) (aref text (1- pos))))
-        (next (and (< (1+ pos) (length text)) (aref text (1+ pos)))))
-    (and (not (dsh-bridge--latex-escaped-p text pos))
+(defun dsh-bridge--latex-dollar-close-p (position)
+  "Return non-nil when the dollar at POSITION can close inline math."
+  (let ((previous (char-before position))
+        (next (char-after (1+ position))))
+    (and (not (dsh-bridge--latex-escaped-at-p position))
          (not (and previous (memq previous '(?\s ?\t ?\n ?\r ?\f))))
          (not (and next (<= ?0 next ?9))))))
 
-(defun dsh-bridge--latex-scan (text)
-  "Scan TEXT for LaTeX equations recognized in DSH-View reply text.
-Return a list of (BEG END DISPLAY SOURCE RENDERABLE) records, or nil.
-BEG and END are 0-based offsets into TEXT with END exclusive; DISPLAY is
-non-nil for display math; SOURCE is the TeX to render; and RENDERABLE is
-nil when SOURCE must stay visible instead (it contains a \\tag control
-sequence, or the render size cap was reached).
+(defun dsh-bridge--latex-display-delimited (beg content-start close end)
+  "Match a display form delimited by CLOSE and opened at BEG.
+CONTENT-START is the first position after the opener, and END bounds the
+search.  The first unescaped closer must end its line, and no indented
+code line may lie between the opener and the closer.  Return
+(BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
+  (let* ((close-length (length close))
+         (limit (min end (+ beg dsh-bridge--latex-max-span)))
+         (candidate (save-excursion
+                      (goto-char content-start)
+                      (dsh-bridge--latex-search-unescaped close limit))))
+    (when (and candidate
+               (not (dsh-bridge--latex-blank-p content-start candidate))
+               (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
+               (not (dsh-bridge--latex-code-crossed-p beg candidate)))
+      (list beg content-start candidate (+ candidate close-length)))))
 
-The scanner is a delimiter finder with a code mask, not a Markdown
-parser.  Fenced code, indented code, and single-line backtick spans are
-not scanned.  Inline math may cross line endings but not blank lines.
-Display math must start at a line start and end at a line end.  Math in
-blockquotes, lists, and table cells is scanned as ordinary text, as the
-web interface does.  Unclosed forms and whitespace-only bodies are not
-returned, so no equation disappears from the text."
-  (when (and dsh-bridge-view-latex
-             (stringp text)
-             (not (string-empty-p text)))
-    (let ((styles (dsh-bridge--latex-styles)))
-      (when (and styles
-                 (dsh-bridge--latex-has-opener-p text styles))
-        (let* ((lines (dsh-bridge--latex-lines text))
-               (count (length lines))
-               (results nil)
-               (index 0)
-               (pos nil))
-          (while (< index count)
-            (let* ((line (aref lines index))
-                   (start (aref line 0))
-                   (end (aref line 1)))
-              (if (aref line 2)
-                  (setq index (1+ index)
-                        pos nil)
-                (unless (and pos (>= pos start))
-                  (setq pos start))
-                (if (>= pos end)
-                    (setq index (1+ index)
-                          pos nil)
-                  (let ((display (and (= pos start)
-                                      (dsh-bridge--latex-display
-                                       text lines index styles))))
-                    (cond
-                     ((eq display 'failed)
-                      (setq pos (1+ start)))
-                     (display
-                      (push display results)
-                      (setq index
-                            (1+ (dsh-bridge--latex-line-index
-                                 lines index (nth 1 display)))
-                            pos nil))
-                     (t
-                      (let ((match (dsh-bridge--latex-inline
-                                    text lines index pos styles)))
-                        (if match
-                            (progn
-                              (push match results)
-                              (setq pos (nth 1 match)
-                                    index (dsh-bridge--latex-line-index
-                                           lines index pos)))
-                          (setq index (1+ index)
-                                pos nil))))))))))
-          (nreverse results))))))
+(defun dsh-bridge--latex-display-environment (beg name end)
+  "Match a bare display environment NAME opened at BEG, before END.
+The first `\\end{name}' at line end closes it; nesting is not counted.
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
+  (let* ((open (concat "\\begin{" name "}"))
+         (close (concat "\\end{" name "}"))
+         (content-start (+ beg (length open)))
+         (close-length (length close))
+         (limit (min end (+ beg dsh-bridge--latex-max-span)))
+         (candidate (save-excursion
+                      (goto-char content-start)
+                      (dsh-bridge--latex-search-unescaped close limit))))
+    (when (and candidate
+               (not (dsh-bridge--latex-blank-p content-start candidate))
+               (dsh-bridge--latex-at-line-end-p
+                (+ candidate close-length) end)
+               (not (dsh-bridge--latex-code-crossed-p beg candidate)))
+      ;; A display environment's own delimiters are part of its source.
+      (list beg beg (+ candidate close-length) (+ candidate close-length)))))
 
-(defun dsh-bridge--latex-ensure-extras ()
-  "Load the optional LaTeX companion, returning non-nil when available."
-  (require 'dsh-bridge-extras nil t))
+(defun dsh-bridge--latex-display-at-line-start (end)
+  "Try to match a display equation beginning on the current line.
+Point must be at a line start before END.  Return the equation's
+(BLOCK-BEG EQN-BEG EQN-END BLOCK-END) list, or nil when the line does not
+begin a recognized display form."
+  (save-excursion
+    (let* ((line-end (min end (line-end-position)))
+           (indent (save-excursion
+                     (skip-chars-forward " " line-end)
+                     (- (point) (line-beginning-position)))))
+      ;; A display form may be preceded by at most three spaces; a tab or
+      ;; more leading space is an indented code block.
+      (when (<= indent 3)
+        (goto-char (+ (line-beginning-position) indent))
+        (cond
+         ((and (memq 'display-dollar dsh-bridge-view-latex-delimiters)
+               (<= (+ (point) 2) line-end)
+               (eq (char-after) ?\$)
+               (eq (char-after (1+ (point))) ?\$)
+               (not (eq (char-after (+ (point) 2)) ?\$))
+               (not (dsh-bridge--latex-escaped-at-p (point))))
+          (dsh-bridge--latex-display-delimited
+           (point) (+ (point) 2) "$$" end))
+         ((and (memq 'display-bracket dsh-bridge-view-latex-delimiters)
+               (<= (+ (point) 2) line-end)
+               (eq (char-after) ?\\)
+               (eq (char-after (1+ (point))) ?\[)
+               (not (dsh-bridge--latex-escaped-at-p (point))))
+          (dsh-bridge--latex-display-delimited
+           (point) (+ (point) 2) "\\]" end))
+         ((and (memq 'display-environment dsh-bridge-view-latex-delimiters)
+               (let ((case-fold-search nil))
+                 (looking-at dsh-bridge--latex-block-re))
+               (not (dsh-bridge--latex-escaped-at-p (point))))
+          (dsh-bridge--latex-display-environment
+           (point) (match-string-no-properties 1) end)))))))
 
-(defun dsh-bridge--latex-annotate (start end)
-  "Tag recognized LaTeX spans between START and END for presentation.
-The scan runs over the just-inserted buffer text; the optional
-`dsh-bridge-extras' companion adds each span's metadata property and
-overlay.  The text is never edited.  Everything is best effort: when
-`dsh-bridge-view-latex' is nil, no span matches, or the companion is
-missing or fails, the segment is left unchanged."
-  (condition-case nil
-      (let ((records (and dsh-bridge-view-latex
-                          (dsh-bridge--latex-scan
-                           (buffer-substring-no-properties start end)))))
-        (when (and records (dsh-bridge--latex-ensure-extras))
-          (dsh-bridge-extras-latex-annotate start end records)))
-    (error nil)))
+(defun dsh-bridge--latex-tag-display-equation (end)
+  "Search for a display equation from point to END.
+If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END) specifying
+the start of the equation block (including opener), the start of the
+equation text, the end of the equation text, and the end of the equation
+block respectively.  Point is left unchanged, and the result is nil when
+there is no such equation."
+  (save-excursion
+    (unless (bolp)
+      (forward-line 1))
+    (let (found)
+      (while (and (not found) (< (point) end))
+        (setq found (dsh-bridge--latex-display-at-line-start end))
+        (unless found
+          (forward-line 1)))
+      found)))
+
+(defun dsh-bridge--latex-inline-paren (start end)
+  "Match an inline \\(...\\) opened at START, searching before END.
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
+  (let ((content-start (+ start 2))
+        (limit (min end (+ start dsh-bridge--latex-max-span))))
+    (let ((candidate (save-excursion
+                       (goto-char content-start)
+                       (dsh-bridge--latex-search-unescaped "\\)" limit))))
+      (when (and candidate
+                 (not (dsh-bridge--latex-blank-p content-start candidate))
+                 (not (dsh-bridge--latex-blank-line-p content-start candidate))
+                 (not (dsh-bridge--latex-code-crossed-p start candidate)))
+        (list start content-start candidate (+ candidate 2))))))
+
+(defun dsh-bridge--latex-inline-dollar (start end)
+  "Match an inline $...$ opened at START, searching before END.
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
+  (let ((content-start (1+ start))
+        (limit (min end (+ start dsh-bridge--latex-max-span)))
+        candidate)
+    (save-excursion
+      (goto-char content-start)
+      (while (and (not candidate) (search-forward "$" limit t))
+        (let ((position (1- (point))))
+          (when (dsh-bridge--latex-dollar-close-p position)
+            (setq candidate position)))))
+    (when (and candidate
+               (not (dsh-bridge--latex-blank-p content-start candidate))
+               (not (dsh-bridge--latex-blank-line-p content-start candidate))
+               (not (dsh-bridge--latex-code-crossed-p start candidate)))
+      (list start content-start candidate (1+ candidate)))))
+
+(defun dsh-bridge--latex-tag-inline-equation (end)
+  "Search for an inline equation from point to END.
+If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END) specifying
+the start of the equation's opening delimiter, the start of the equation
+text, the end of the equation text, and the end of the closing delimiter
+respectively.  Point is left unchanged, and the result is nil when there
+is no such equation.
+
+An unpaired opener (e.g. a $ with no closing $) is ignored, so a later
+equation is still found.  Indented code lines and single-line backtick
+spans are not scanned."
+  (save-excursion
+    (let (found)
+      (while (and (not found) (< (point) end))
+        (cond
+         ((and (bolp) (dsh-bridge--latex-code-line-p))
+          (forward-line 1))
+         ((eq (char-after) ?`)
+          (goto-char (dsh-bridge--latex-code-span-end
+                      (min end (line-end-position)))))
+         ((and (memq 'inline-paren dsh-bridge-view-latex-delimiters)
+               (eq (char-after) ?\\)
+               (< (1+ (point)) end)
+               (eq (char-after (1+ (point))) ?\()
+               (not (dsh-bridge--latex-escaped-at-p (point))))
+          (setq found (dsh-bridge--latex-inline-paren (point) end))
+          (unless found
+            (forward-char 2)))
+         ((and (memq 'inline-dollar dsh-bridge-view-latex-delimiters)
+               (eq (char-after) ?\$)
+               (dsh-bridge--latex-dollar-opener-p (point)))
+          (setq found (dsh-bridge--latex-inline-dollar (point) end))
+          (unless found
+            (forward-char 1)))
+         (t
+          (forward-char 1))))
+      found)))
+
+(defun dsh-bridge--latex-tag-equations (end)
+  "Search for LaTeX equations from point to END, and process them.
+If an equation is found, call `dsh-bridge-extras-latex-annotate' in the
+`dsh-bridge-extras' library to annotate it.  The search region may be
+assumed to be free of fenced code blocks.
+
+Locate equations by scanning for delimiters, avoiding indented code and
+single-line backtick spans.  Inline math may cross line endings but not
+blank lines; display math must start at a line start and end at a line
+end.  Math in blockquotes, lists, and table cells is scanned as ordinary
+text.  Unclosed and whitespace-only equations are ignored."
+  (when (and dsh-bridge-view-latex dsh-bridge-view-latex-delimiters)
+    (save-excursion
+      ;; The next display form, once found, is reused until the scan
+      ;; passes it, and a nil result is final because point only
+      ;; advances.  This keeps the two scans from repeating work.
+      (let (display display-exhausted)
+        (while (< (point) end)
+          (when (and display (<= (nth 0 display) (point)))
+            (setq display nil))
+          (unless (or display display-exhausted)
+            (setq display (dsh-bridge--latex-tag-display-equation end))
+            (unless display
+              (setq display-exhausted t)))
+          ;; Inline math before the next display form still comes first.
+          (let* ((inline (dsh-bridge--latex-tag-inline-equation
+                          (if display (nth 0 display) end)))
+                 (found (or inline display)))
+            (cond
+             ((not found)
+              (goto-char end))
+             ;; Lazy load companion library only if we got something.
+             ((not (condition-case nil
+                       (require 'dsh-bridge-extras nil t)
+                     (error nil)))
+              (goto-char end))
+             (t
+              (condition-case nil
+                  (dsh-bridge-extras-latex-annotate
+                   (nth 0 found) (nth 1 found) (nth 2 found) (nth 3 found))
+                (error nil))
+              (goto-char (nth 3 found))))))))))
 
 (defun dsh-bridge--latex-reap ()
   "Discard LaTeX span state for the current buffer, when extras is loaded.
 The companion owns the overlays and their registry; this is best effort
 so a failing cleanup cannot break a view fill."
   (when (featurep 'dsh-bridge-extras)
-    (condition-case nil
-        (dsh-bridge-extras-latex-reap (current-buffer))
-      (error nil))))
+    (ignore-errors
+      (dsh-bridge-extras-latex-reap (current-buffer)))))
 
 ;;; Links in reply bodies
 
@@ -5034,50 +4994,27 @@ starts at the construct's visible text.")
 ;; for navigation instead.  But we apply the property nonetheless, so
 ;; that tag navigation still works if GFM View is disabled on the fly.
 
-(defun dsh-bridge--view-tag-links (beg end)
-  "Tag all links in the DSH-View buffer between BEG and END.
-At the start of each link matching `dsh-bridge--view-link-tag-re', apply
-a `dsh-bridge-view-link' text property with the value t.  This property
-is used for tag navigation in the DSH-View buffer if link faces applied
-by GFM View mode are unavailable.  Fenced code blocks, reference
-definitions, and tagged LaTeX spans contribute no tags."
+(defun dsh-bridge--view-tag-links (end)
+  "Annotate links in the DSH-View buffer from point to END.
+The specified region may be assumed to be free of fenced code blocks.
+Scan for links using `dsh-bridge--view-link-tag-re', and apply a
+`dsh-bridge-view-link' text property with the value t at the start of
+each link.  This property is used for tag navigation in the DSH-View
+buffer if link faces applied by GFM View mode are unavailable.
+Reference definitions and tagged LaTeX spans are left untagged."
   (save-excursion
-    ;; Skip link-scanning in fenced code blocks (assuming BEG doesn't
-    ;; start inside one).  A block closes on a line starting with a
-    ;; run of the same character at least as long as the opener's.
-    (let ((fence-open-re "^[ \t]*\\(```+\\|~~~+\\).*")
-	  (part-beg beg)
-	  part-end)
-      (while (and part-beg (> end part-beg))
-	(goto-char part-beg)
-	;; Set PART-END to the end of the region to scan (i.e., END or
-	;; the start of a found block fence), and PART-BEG to the
-	;; start of the *next* part (after the terminal fence) or nil.
-	(save-excursion
-	  (if (re-search-forward fence-open-re end t)
-	      (let ((close-re (concat "^[ \t]*" (match-string 1) "[ \t]*")))
-		(setq part-end (match-beginning 0))
-		(if (re-search-forward close-re end t)
-		    ;; Resume at the next line; the close line itself
-		    ;; is not scanned.
-		    (setq part-beg (min end
-					(save-excursion
-					  (goto-char (match-end 0))
-					  (line-beginning-position 2))))
-		  (setq part-beg nil)))
-	    (setq part-beg nil part-end end)))
-	(while (re-search-forward dsh-bridge--view-link-tag-re part-end t)
-	  (let ((pos (seq-some (lambda (group) (match-beginning group))
-			       '(1 2 3 4 5 6))))
-	    (when (and pos
-		       (not (dsh-bridge--latex-at-p pos))
-		       ;; A reference definition's URL is not treated
-		       ;; as a link (similar to Markdown mode).
-		       (not (save-excursion
-			      (beginning-of-line)
-			      (looking-at "^ \\{0,3\\}\\[[^]\n]+\\]:"))))
-	      (put-text-property pos (1+ pos)
-				 'dsh-bridge-view-link t))))))))
+    (while (re-search-forward dsh-bridge--view-link-tag-re end t)
+      (let ((pos (seq-some (lambda (group) (match-beginning group))
+			   '(1 2 3 4 5 6))))
+	(when (and pos
+		   (not (dsh-bridge--latex-at-p pos))
+		   ;; A reference definition's URL is not treated
+		   ;; as a link (similar to Markdown mode).
+		   (not (save-excursion
+			  (beginning-of-line)
+			  (looking-at "^ \\{0,3\\}\\[[^]\n]+\\]:"))))
+	  (put-text-property pos (1+ pos)
+			     'dsh-bridge-view-link t))))))
 
 (defun dsh-bridge--view-link-run-at (position)
   "Return the (BEG . END) range of the link-face run containing POSITION.
@@ -5329,7 +5266,7 @@ compose a reply (prompt) for the session, etc.
 (declare-function dsh-bridge-extras-inspect-item "dsh-bridge-extras")
 (declare-function dsh-bridge-extras-session "dsh-bridge-extras")
 (declare-function dsh-bridge-extras-latex-annotate
-                  "dsh-bridge-extras" (start end records))
+                  "dsh-bridge-extras" (block-beg eqn-beg eqn-end block-end))
 (declare-function dsh-bridge-extras-latex-reap
                   "dsh-bridge-extras" (buffer))
 
