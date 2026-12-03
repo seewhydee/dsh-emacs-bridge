@@ -4578,9 +4578,9 @@ MARKER is matched literally."
 (defun dsh-bridge--latex-skip-code-span (end)
   "Move point past the single-line backtick span starting at point.
 Point must be at the start of a backtick run.  A span closes at a later
-run of the same length, before END and the end of the current line.  If
-no closer is found, jusy move point past the opening run.  Multi-line
-spans are not tracked."
+run of exactly the same length, before END and the current line's end.
+If no closer is found, move point past the opening run.  Multi-line spans
+are not tracked."
   (let ((limit (min end (line-end-position)))
         (start (point)))
     (when (re-search-forward "`+" limit t)
@@ -4603,24 +4603,17 @@ ended when only blanks remain before END."
 
 (defun dsh-bridge--latex-dollar-opener-p (position)
   "Return non-nil when the dollar at POSITION can open inline math."
-  (let ((next (char-after (1+ position)))
-        (previous (char-before position)))
-    (and (not (dsh-bridge--latex-escaped-at-p position))
-         next
-         (not (eq next ?\$))
-         (not (memq next '(?\s ?\t ?\n ?\r ?\f)))
-         (not (and previous
-                   (or (eq previous ?\$)
-                       (string-match-p "[[:alnum:]]"
-                                       (char-to-string previous))))))))
-
-(defun dsh-bridge--latex-dollar-close-p (position)
-  "Return non-nil when the dollar at POSITION can close inline math."
-  (let ((previous (char-before position))
-        (next (char-after (1+ position))))
-    (and (not (dsh-bridge--latex-escaped-at-p position))
-         (not (and previous (memq previous '(?\s ?\t ?\n ?\r ?\f))))
-         (not (and next (<= ?0 next ?9))))))
+  (and (eq (char-after position) ?\$)
+       (not (dsh-bridge--latex-escaped-at-p position))
+       (let ((next (char-after (1+ position)))
+             (previous (char-before position)))
+         (and next
+              (not (eq next ?\$))
+              (not (memq next '(?\s ?\t ?\n ?\r ?\f)))
+              (not (and previous
+                        (or (eq previous ?\$)
+                            (string-match-p "[[:alnum:]]"
+                                            (char-to-string previous)))))))))
 
 (defun dsh-bridge--latex-display-delimited (beg content-start close end)
   "Match a display form delimited by CLOSE and opened at BEG.
@@ -4713,37 +4706,50 @@ there is no such equation."
           (forward-line 1)))
       found)))
 
+(defun dsh-bridge--latex-inline-span (start content-start content-end
+					    close-length)
+  "Return the inline span at START whose body ends at CONTENT-END, or nil.
+CONTENT-START is the first position after the opener, and CLOSE-LENGTH is
+the length of the closing delimiter that follows CONTENT-END.  A span is
+valid when its body is not blank, contains no blank line, and crosses no
+indented code line."
+  (and content-end
+       (not (dsh-bridge--latex-blank-p content-start content-end))
+       (not (dsh-bridge--latex-blank-line-p content-start content-end))
+       (not (dsh-bridge--latex-code-crossed-p start content-end))
+       (list start content-start content-end (+ content-end close-length))))
+
 (defun dsh-bridge--latex-inline-paren (start end)
   "Match an inline \\(...\\) opened at START, searching before END.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
-  (let ((content-start (+ start 2))
-        (limit (min end (+ start dsh-bridge--latex-max-span))))
-    (let ((candidate (save-excursion
-                       (goto-char content-start)
-                       (dsh-bridge--latex-search-unescaped "\\)" limit))))
-      (when (and candidate
-                 (not (dsh-bridge--latex-blank-p content-start candidate))
-                 (not (dsh-bridge--latex-blank-line-p content-start candidate))
-                 (not (dsh-bridge--latex-code-crossed-p start candidate)))
-        (list start content-start candidate (+ candidate 2))))))
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil.  On failure, move
+point past the opening delimiter."
+  (let* ((content-start (+ start 2))
+         (limit (min end (+ start dsh-bridge--latex-max-span)))
+         (found-end (save-excursion
+                      (goto-char content-start)
+                      (dsh-bridge--latex-search-unescaped "\\)" limit))))
+    (or (dsh-bridge--latex-inline-span start content-start found-end 2)
+	(progn (goto-char content-start) nil))))
 
 (defun dsh-bridge--latex-inline-dollar (start end)
   "Match an inline $...$ opened at START, searching before END.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
-  (let ((content-start (1+ start))
-        (limit (min end (+ start dsh-bridge--latex-max-span)))
-        candidate)
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil.  On failure, move
+point past the opening delimiter."
+  (let* ((content-start (1+ start))
+         (limit (min end (+ start dsh-bridge--latex-max-span)))
+	 found-end)
     (save-excursion
       (goto-char content-start)
-      (while (and (not candidate) (search-forward "$" limit t))
-        (let ((position (1- (point))))
-          (when (dsh-bridge--latex-dollar-close-p position)
-            (setq candidate position)))))
-    (when (and candidate
-               (not (dsh-bridge--latex-blank-p content-start candidate))
-               (not (dsh-bridge--latex-blank-line-p content-start candidate))
-               (not (dsh-bridge--latex-code-crossed-p start candidate)))
-      (list start content-start candidate (1+ candidate)))))
+      (while (and (not found-end) (search-forward "$" limit t))
+        (let* ((position (1- (point)))
+	       (previous (char-before position))
+               (next (char-after (1+ position))))
+	  (and (not (dsh-bridge--latex-escaped-at-p position))
+               (not (and previous (memq previous '(?\s ?\t ?\n ?\r ?\f))))
+               (not (and next (<= ?0 next ?9)))
+               (setq found-end position)))))
+    (or (dsh-bridge--latex-inline-span start content-start found-end 1)
+	(progn (goto-char content-start) nil))))
 
 (defun dsh-bridge--latex-tag-inline-equation (end)
   "Search for an inline equation from point to END.
@@ -4760,22 +4766,17 @@ line, or single-line backtick span."
       (while (and (not found) (< (point) end))
         (cond
          ((and (bolp) (looking-at "\\(?:    \\|\t\\)"))
-          ;; Ignore indented code line.
-          (forward-line 1))
+          (forward-line 1))  ; ignore an indented code line
          ((eq (char-after) ?`)
           (dsh-bridge--latex-skip-code-span end))
          ((and (memq 'inline-paren dsh-bridge-view-latex-delimiters)
-               (eq (char-after) ?\\)
-               (< (1+ (point)) end)
-               (eq (char-after (1+ (point))) ?\()
+               (<= (+ (point) 2) end)
+               (looking-at "\\\\(")
                (not (dsh-bridge--latex-escaped-at-p (point))))
-          (or (setq found (dsh-bridge--latex-inline-paren (point) end))
-              (forward-char 2)))
+          (setq found (dsh-bridge--latex-inline-paren (point) end)))
          ((and (memq 'inline-dollar dsh-bridge-view-latex-delimiters)
-               (eq (char-after) ?\$)
                (dsh-bridge--latex-dollar-opener-p (point)))
-          (or (setq found (dsh-bridge--latex-inline-dollar (point) end))
-              (forward-char 1)))
+          (setq found (dsh-bridge--latex-inline-dollar (point) end)))
          (t
           (forward-char 1))))
       found)))
