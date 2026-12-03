@@ -148,39 +148,36 @@ after reloading the `dsh-bridge' library."
   :group 'dsh-bridge)
 
 (defcustom dsh-bridge-view-latex t
-  "Whether DSH-View renders LaTeX equations as images.
-If non-nil, reply text is scanned for the equation forms listed in
-`dsh-bridge-view-latex-delimiters', and each recognized equation shows
-a rendered image.  The renderer is provided by the optional
-`dsh-bridge-extras' companion, which is loaded on first use; if it is
-unavailable, reply text is shown unchanged.  If nil, reply text is
-never scanned for equations."
+  "Whether LaTeX equations in DSH-View buffers are rendered as images.
+If non-nil, equations identified via `dsh-bridge-view-latex-delimiters'
+are converted into rendered images."
   :type 'boolean
   :group 'dsh-bridge)
 
 (defcustom dsh-bridge-view-latex-delimiters
   '(inline-paren display-bracket display-dollar display-environment)
   "Equation delimiters recognized in DSH-View reply text.
-The value is a list of these symbols:
+The value is a list of symbols, which have the following meanings:
 
 - `inline-paren': \\(...\\)
+- `inline-dollar': $...$
 - `display-bracket': \\[...\\]
 - `display-dollar': $$...$$
-- `display-environment': the bare display environments `equation',
-  `align', `gather', `multline', `eqnarray', `flalign', and `alignat',
-  including their starred forms
-- `inline-dollar': $...$, an opt-in form that applies heuristics for
-  currency and other ordinary dollar signs
+- `display-environment': the display environments `equation', `align',
+  `gather', `multline', `eqnarray', `flalign', and `alignat', plus their
+  starred forms.
 
-The display forms must begin at the start of a line, after at most
-three spaces, and end at the end of a line (trailing spaces are
-allowed).  `displaymath' is not recognized because the renderer rejects
-it."
+The default list leaves out `inline-dollar', because it commonly leads
+to false positives.
+
+The `display-*' forms are only recognized if they occur on standalone
+lines: i.e., at start of a line, preceded by at most three spaces, and
+end at the same line with optional trailing spaces."
   :type '(set (const :tag "Inline parentheses" inline-paren)
+              (const :tag "Inline dollars" inline-dollar)
               (const :tag "Display brackets" display-bracket)
               (const :tag "Display dollars" display-dollar)
-              (const :tag "Display environments" display-environment)
-              (const :tag "Inline dollars" inline-dollar))
+              (const :tag "Display environments" display-environment))
   :group 'dsh-bridge)
 
 (defcustom dsh-bridge-receive-pop t
@@ -3421,8 +3418,7 @@ then the trimmed text, followed by two newlines (i.e., a blank line)."
       (let ((start (point)))
 	(insert text "\n\n")
 	(let ((end (+ start (length text))))
-	  ;; Tag LaTeX spans before the segment and link properties are
-	  ;; recorded, so link scanning can skip them.
+	  ;; Tag LaTeX spans first, to skip them during link scanning.
 	  (dsh-bridge--latex-annotate start end)
 	  ;; The `dsh-bridge-view-segment' property holds the segment's
 	  ;; (STEP . TIME) key.  Currently, this is only used for tag
