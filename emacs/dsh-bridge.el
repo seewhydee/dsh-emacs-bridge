@@ -3415,25 +3415,18 @@ then the trimmed text, followed by two newlines (i.e., a blank line)."
 	     (insert "\n"))
 	    (t
 	     (insert dsh-bridge--view-segment-divider)))
-      (let ((start (point)))
-	(insert text "\n\n")
-	(let ((end (+ start (length text))))
-	  ;; Tag LaTeX spans first, to skip them during link scanning.
-	  (dsh-bridge--latex-annotate start end)
-	  ;; The `dsh-bridge-view-segment' property holds the segment's
-	  ;; (STEP . TIME) key.  Currently, this is only used for tag
-	  ;; navigation (tabbing between segments).
-	  (add-text-properties start end
-			       (list 'dsh-bridge-view-segment
-				     (dsh-bridge--view-segment-key segment)))
-	  ;; The `dsh-bridge-view-link' property marks links for
-	  ;; navigation.  If using GFM View mode (the default), we use
-	  ;; link fontification faces for navigation instead.  But we
-	  ;; apply the property nonetheless, so that tag navigation
-	  ;; still works if GFM View is disabled on the fly.
-	  (dolist (position (dsh-bridge--view-scan-link-tags start end))
-	    (put-text-property position (1+ position)
-			       'dsh-bridge-view-link t)))))))
+      (let* ((start (prog1 (point)
+		      (insert text "\n\n")))
+	     (end (+ start (length text))))
+	;; The `dsh-bridge-view-segment' property is put over the
+	;; whole segment, holding its (STEP . TIME) key.  Currently
+	;; only used for tag navigation (tabbing between segments).
+	(add-text-properties start end
+			     (list 'dsh-bridge-view-segment
+				   (dsh-bridge--view-segment-key segment)))
+	;; Tag LaTeX spans first to skip them during link scanning.
+	(dsh-bridge--latex-annotate start end)
+	(dsh-bridge--view-tag-links start end)))))
 
 (defun dsh-bridge--view-insert-thinking (activity)
   "Insert thinking ACTIVITY in the DSH-View buffer.
@@ -5049,31 +5042,55 @@ link's label, group 3 an angle-bracketed URL, group 4 an e-mail
 address, and groups 5 and 6 a bare URL.  The first non-nil group
 starts at the construct's visible text.")
 
-(defun dsh-bridge--view-scan-link-tags (beg end)
-  "Return tag positions for links in the reply text between BEG and END.
-These positions are used for tag navigation in the DSH-View buffer if
-link faces applied by GFM View mode are unavailable, and they are found
-using `dsh-bridge--view-link-tag-re'."
-  (let (positions)
-    (save-excursion
-      (goto-char beg)
-      (let ((in-fence nil))
-	(while (< (point) end)
-	  (let ((line-end (min end (line-end-position))))
-	    (if (looking-at "[ \t]*\\(?:```\\|~~~\\)")
-		(setq in-fence (not in-fence))
-	      (unless (or in-fence
-			  (looking-at "^ \\{0,3\\}\\[[^]\n]+\\]:"))
-		(while (re-search-forward dsh-bridge--view-link-tag-re
-					  line-end t)
-		  (when-let* ((position
-			       (seq-some (lambda (group)
-					   (match-beginning group))
-					 '(1 2 3 4 5 6))))
-		    (unless (dsh-bridge--latex-at-p position)
-		      (push position positions))))))
-	    (goto-char (min end (1+ line-end)))))))
-    (nreverse positions)))
+;; The `dsh-bridge-view-link' property marks links for navigation.  If
+;; using GFM View mode (the default), we use link fontification faces
+;; for navigation instead.  But we apply the property nonetheless, so
+;; that tag navigation still works if GFM View is disabled on the fly.
+
+(defun dsh-bridge--view-tag-links (beg end)
+  "Tag all links in the DSH-View buffer between BEG and END.
+At the start of each link matching `dsh-bridge--view-link-tag-re', apply
+a `dsh-bridge-view-link' text property with the value t.  This property
+is used for tag navigation in the DSH-View buffer if link faces applied
+by GFM View mode are unavailable.  Fenced code blocks, reference
+definitions, and tagged LaTeX spans contribute no tags."
+  (save-excursion
+    ;; Skip link-scanning in fenced code blocks (assuming BEG doesn't
+    ;; start inside one).  A block closes on a line starting with a
+    ;; run of the same character at least as long as the opener's.
+    (let ((fence-open-re "^[ \t]*\\(```+\\|~~~+\\).*")
+	  (part-beg beg)
+	  part-end)
+      (while (and part-beg (> end part-beg))
+	(goto-char part-beg)
+	;; Set PART-END to the end of the region to scan (i.e., END or
+	;; the start of a found block fence), and PART-BEG to the
+	;; start of the *next* part (after the terminal fence) or nil.
+	(save-excursion
+	  (if (re-search-forward fence-open-re end t)
+	      (let ((close-re (concat "^[ \t]*" (match-string 1) "[ \t]*")))
+		(setq part-end (match-beginning 0))
+		(if (re-search-forward close-re end t)
+		    ;; Resume at the next line; the close line itself
+		    ;; is not scanned.
+		    (setq part-beg (min end
+					(save-excursion
+					  (goto-char (match-end 0))
+					  (line-beginning-position 2))))
+		  (setq part-beg nil)))
+	    (setq part-beg nil part-end end)))
+	(while (re-search-forward dsh-bridge--view-link-tag-re part-end t)
+	  (let ((pos (seq-some (lambda (group) (match-beginning group))
+			       '(1 2 3 4 5 6))))
+	    (when (and pos
+		       (not (dsh-bridge--latex-at-p pos))
+		       ;; A reference definition's URL is not treated
+		       ;; as a link (similar to Markdown mode).
+		       (not (save-excursion
+			      (beginning-of-line)
+			      (looking-at "^ \\{0,3\\}\\[[^]\n]+\\]:"))))
+	      (put-text-property pos (1+ pos)
+				 'dsh-bridge-view-link t))))))))
 
 (defun dsh-bridge--view-link-run-at (position)
   "Return the (BEG . END) range of the link-face run containing POSITION.

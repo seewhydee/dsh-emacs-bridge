@@ -4576,12 +4576,24 @@ Its value is the segment's (STEP . TIME) identity."
                                         'dsh-bridge-view-segment)
                      '(2 . 2002000))))))
 
-(ert-deftest dsh-bridge-view-scan-link-tags-forms ()
+(defun dsh-bridge-test--view-link-tags (beg end)
+  "Apply `dsh-bridge--view-tag-links' between BEG and END.
+Return the positions it tagged."
+  (dsh-bridge--view-tag-links beg end)
+  (let ((pos beg)
+        tags)
+    (while (< pos end)
+      (when (get-text-property pos 'dsh-bridge-view-link)
+        (push pos tags))
+      (setq pos (1+ pos)))
+    (nreverse tags)))
+
+(ert-deftest dsh-bridge-view-tag-links-forms ()
   "The textual fallback recognizes every common visible-link form."
   (with-temp-buffer
     (insert "A [inline](x.el#L1) ![img](i.png) [ref][id] "
             "https://e.com/plain <https://e.com/angle> <a@b.c> mailto:x@y\n")
-    (let ((tags (dsh-bridge--view-scan-link-tags (point-min) (point-max))))
+    (let ((tags (dsh-bridge-test--view-link-tags (point-min) (point-max))))
       (should (= (length tags) 7))
       (dolist (needle '("inline" "img" "ref" "https://e.com/plain"
                         "https://e.com/angle" "a@b.c" "mailto:x@y"))
@@ -4589,16 +4601,73 @@ Its value is the segment's (STEP . TIME) identity."
         (should (search-forward needle nil t))
         (should (memq (match-beginning 0) tags))))))
 
-(ert-deftest dsh-bridge-view-scan-link-tags-skips-fences-and-definitions ()
+(ert-deftest dsh-bridge-view-tag-links-skips-fences-and-definitions ()
   "Fenced code and reference definitions contribute no tags."
   (with-temp-buffer
     (insert "```\n[hidden](x.el)\n```\n[shown](y.el)\n"
-            "\n[id]: https://e.com/definition\n")
-    (let ((tags (dsh-bridge--view-scan-link-tags (point-min) (point-max))))
-      (should (= (length tags) 1))
-      (goto-char (point-min))
-      (should (search-forward "shown" nil t))
-      (should (equal (car tags) (match-beginning 0))))))
+            "\n[id]: https://e.com/definition\n"
+            "   [other]: https://e.com/other\n"
+            "https://e.com/visible\n")
+    (let ((tags (dsh-bridge-test--view-link-tags (point-min) (point-max))))
+      (should (= (length tags) 2))
+      (dolist (needle '("shown" "https://e.com/visible"))
+        (goto-char (point-min))
+        (should (search-forward needle nil t))
+        (should (memq (match-beginning 0) tags)))
+      (dolist (needle '("hidden" "https://e.com/definition"
+                        "https://e.com/other"))
+        (goto-char (point-min))
+        (should (search-forward needle nil t))
+        (should-not (memq (match-beginning 0) tags))))))
+
+(ert-deftest dsh-bridge-view-tag-links-fence-variants ()
+  "Fence detection handles info strings, longer runs, and open fences."
+  (with-temp-buffer
+    (insert "```python\nhttps://hidden.example\n```\n"
+            "https://shown.example\n"
+            "````\n```\nhttps://hidden-too.example\n```\n````\n"
+            "https://shown-too.example\n"
+            "```\nhttps://hidden-longer-close.example\n````\n"
+            "https://shown-longer-close.example\n"
+            "```\nhttps://hidden-trailing.example\n"
+            "``` https://e.com/trailing\n"
+            "https://shown-trailing.example\n"
+            "~~~\nhttps://hidden-three.example\n~~~\n"
+            "https://shown-three.example\n"
+            "~~~\n```\nhttps://hidden-mixed.example\n```\n~~~\n"
+            "https://shown-mixed.example\n"
+            "   ```\nhttps://hidden-four.example\n   ```\n"
+            "https://shown-four.example\n"
+            "\t```\nhttps://hidden-five.example\n\t```\n"
+            "https://shown-five.example\n"
+            "https://before-open.example\n```\n"
+            "https://hidden-six.example\n")
+    (let ((tags (dsh-bridge-test--view-link-tags (point-min) (point-max))))
+      (dolist (needle '("https://shown.example"
+                        "https://shown-too.example"
+                        "https://shown-longer-close.example"
+                        "https://shown-trailing.example"
+                        "https://shown-three.example"
+                        "https://shown-mixed.example"
+                        "https://shown-four.example"
+                        "https://shown-five.example"
+                        "https://before-open.example"))
+        (goto-char (point-min))
+        (should (search-forward needle nil t))
+        (should (memq (match-beginning 0) tags)))
+      (dolist (needle '("https://hidden.example"
+                        "https://hidden-too.example"
+                        "https://hidden-longer-close.example"
+                        "https://hidden-trailing.example"
+                        "https://e.com/trailing"
+                        "https://hidden-three.example"
+                        "https://hidden-mixed.example"
+                        "https://hidden-four.example"
+                        "https://hidden-five.example"
+                        "https://hidden-six.example"))
+        (goto-char (point-min))
+        (should (search-forward needle nil t))
+        (should-not (memq (match-beginning 0) tags))))))
 
 (ert-deftest dsh-bridge-view-tags-navigate-segments-and-links ()
   "TAB and S-TAB walk segment starts and link text in buffer order."
@@ -4819,10 +4888,7 @@ reply segment are not tags."
       (insert "see [x](y.el) and https://e.com\n")
       (add-text-properties (point-min) (point-max)
                            '(dsh-bridge-view-segment t))
-      (dolist (position (dsh-bridge--view-scan-link-tags
-                         (point-min) (point-max)))
-        (put-text-property position (1+ position)
-                           'dsh-bridge-view-link t)))
+      (dsh-bridge--view-tag-links (point-min) (point-max)))
     (goto-char (point-min))
     (dsh-bridge-view-next-tag)
     (should (looking-at "x"))
