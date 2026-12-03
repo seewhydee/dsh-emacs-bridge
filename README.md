@@ -5,21 +5,22 @@ This is a two-way bridge between
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 (DSH).  It lets you drive DSH from Emacs, including sending prompts,
 reading replies, and modifying sessions.  Any changes made via Emacs
-are mirrored in the DSH web UI, and vice versa.  The Emacs-side
+are mirrored in the DSH web interface, and vice versa.  The Emacs-side
 interface is designed to closely follow Emacs conventions.
 
-![Screenshot of the dsh-emacs-bridge interface in Emacs](dsh-bridge-screenshot.png)
+![Screenshot of dsh-emacs-bridge interface in Emacs](dsh-bridge-screenshot.png)
 
 ## Installation
 
 The bridge consists of two components: (i) a DSH plugin named
 `dsh-emacs-bridge`, and (ii) an Emacs package named `dsh-bridge`.
 
-The bridge uses a custom loopback-only HTTP+SSE interface, not the
-Agent Client Protocol (ACP), to communicate with Emacs.  DSH's ACP
-server is a separate automation process that owns its own agents
-(i.e., it does not attach to a live web UI session), and deliberately
+The bridge communicates with Emacs using a custom loopback-only
+HTTP+SSE interface, not the Agent Client Protocol (ACP).  DSH's ACP
+server is a separate automation process that owns its own agents, and
 omits presentation data such as session titles and transcript history.
+By contrast, this package attaches to a `dsh web` session, so that
+changes in DSH and in Emacs track each other.
 
 ### Requirements
 
@@ -30,11 +31,10 @@ omits presentation data such as session titles and transcript history.
 
 ### Installing via the DSH Plugin Manager
 
-1. From the DSH web interface, click **Plugins** in the left panel,
-   then **Add Plugin** at the upper right.  Enter `dsh-emacs-bridge`
-   into the box, and click **Install**.  When it finishes, click
-   **Enable Now**.
-   
+1. In the DSH web UI, click **Plugins** in the left panel, then **Add
+   Plugin** at the upper right.  Enter `dsh-emacs-bridge` in the box
+   and click **Install**.  When it finishes, click **Enable Now**.
+
    Or, from the command line,
 
    ```sh
@@ -44,32 +44,28 @@ omits presentation data such as session titles and transcript history.
 2. If you are replacing a previous version of the plugin, restart DSH.
    (This is not needed for a first-time install.)
 
-3. You should now see a `dsh-emacs-bridge` entry in DSH's Plugins
-   page.  Click on it to open the configuration card, then click on
-   the **Install Emacs package** button.  This installs the
-   multi-file `dsh-bridge` package (the baseline library plus the
-   optional `dsh-bridge-extras` companion) via the Emacs package
-   manager.
+3. You should see a `dsh-emacs-bridge` entry in DSH's Plugins page.
+   Click on it to open the configuration card, and click on **Install
+   Emacs package**.  This installs the `dsh-bridge` package via the
+   Emacs package manager.
 
-4. After a first installation, restart Emacs or do `M-x
-   package-initialize` in a running session.  After upgrading a package
-   whose libraries are already loaded, restart Emacs so the new code
-   replaces the old; `package-initialize` alone does not reload features.
-   The [DSH Bridge commands](#Usage) will then be available in Emacs.
+4. If this is a first installation, restart Emacs or run `M-x
+   package-initialize`; if upgrading, restart Emacs.
+   The [DSH Bridge commands](#Usage) are now available in Emacs.
 
-You can also install these same files manually: go to the [GitHub
-release list](https://github.com/seewhydee/dsh-emacs-bridge/releases),
-look for the file `dsh-emacs-bridge-<version>.tgz`, and get its URL.
-Use this URL in the **Add Plugin** box, or in the command `dsh plugin
---profile web add <tarball-url>`.  Then download the accompanying
-Emacs package `dsh-bridge-<version>.tar`, and install it with `M-x
-package-install-file`.
+You can also install these same files manually from the [GitHub
+release list](https://github.com/seewhydee/dsh-emacs-bridge/releases).
+Look for the file `dsh-emacs-bridge-<version>.tgz` and get its URL.
+Then paste the URL in DSH's **Add Plugin** box, or run the command
+`dsh plugin --profile web add <tarball-url>`.  Afterwards, download
+the Emacs package `dsh-bridge-<version>.tar` from the GitHub release
+page and install it with `M-x package-install-file`.
 
 ### Manual installation from sources
 
-You can also directly build and install the DSH plugin and Emacs
-library from this repository.  First, go to this repository's root
-directory and run the following to build the plugin:
+You can also build and install the DSH plugin and Emacs library from
+this repository.  First, go to this repository's root directory and
+run the following to build the plugin:
 
 ```sh
 make build
