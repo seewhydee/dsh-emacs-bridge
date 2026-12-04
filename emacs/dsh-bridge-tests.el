@@ -15026,19 +15026,29 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should-not (dsh-bridge-test--latex-spans "$x$"))
   (should (equal (dsh-bridge-test--latex-sources "$x$" '(inline-dollar))
                  '("x")))
-  ;; `$5$' remains ambiguous and is treated as math.
+  ;; Single dollars have no currency heuristics: as on the web, `$5$' is
+  ;; math and so is the `$...$' in ordinary prose.
   (should (equal (dsh-bridge-test--latex-sources "$5$" '(inline-dollar))
                  '("5")))
-  (should-not (dsh-bridge-test--latex-spans
-               "costs $5 and $10 total" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-spans "a$x$ b" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-spans "$ x$" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-spans "$x $" '(inline-dollar)))
-  (should-not (dsh-bridge-test--latex-spans "$x$5" '(inline-dollar)))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "costs $5 and $10 total" '(inline-dollar))
+                 '("5 and")))
+  (should (equal (dsh-bridge-test--latex-sources "a$x$ b" '(inline-dollar))
+                 '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "$ x$" '(inline-dollar))
+                 '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "$x $" '(inline-dollar))
+                 '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "$x$5" '(inline-dollar))
+                 '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "$ \\sin(x) $"
+                                                 '(inline-dollar))
+                 '("\\sin(x)")))
   (should-not (dsh-bridge-test--latex-spans "\\$x\\$" '(inline-dollar)))
   (should-not (dsh-bridge-test--latex-spans "$x\n\ny$" '(inline-dollar)))
   (should (equal (dsh-bridge-test--latex-sources "$x\ny$" '(inline-dollar))
                  '("x\ny")))
+  ;; A dollar adjacent to another dollar is a display form, not inline.
   (should-not (dsh-bridge-test--latex-spans "$$x$$" '(inline-dollar))))
 
 (ert-deftest dsh-bridge-view-latex-environments ()
@@ -15113,8 +15123,9 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should-not (dsh-bridge-test--latex-spans "\\[ x \\] trailing"))
   (should-not (dsh-bridge-test--latex-spans "$$$\\theta$$$"))
   (should-not (dsh-bridge-test--latex-spans "$$5 and $$10"))
-  (should-not (dsh-bridge-test--latex-spans
-               "costs $5 and $10 total" '(inline-dollar)))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "costs $5 and $10 total" '(inline-dollar))
+                 '("5 and")))
   (should (equal (dsh-bridge-test--latex-sources "prose\n$$x$$") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "  \\[x\\]") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "   $$x$$") '("x")))

@@ -166,7 +166,8 @@ The value is a list of symbols representing delimiter types:
   \"align\", \"gather\", \"multline\", \"eqnarray\", \"flalign\", and
   \"alignat\", plus their starred forms.
 
-The default omits `inline-dollar' as it often creates false positives.
+The default omits `inline-dollar'.  If included, this matches unescaped
+$...$ pairs, so discussions of currency may be mistaken for math.
 
 The `display-*' forms are only recognized on standalone lines (at the
 start of a line, preceded by at most three spaces, and ending on the
@@ -4585,19 +4586,14 @@ ended when only blanks remain before END."
     (skip-chars-forward " \t" end)
     (or (>= (point) end) (eolp))))
 
-(defun dsh-bridge--latex-dollar-opener-p (position)
-  "Return non-nil when the dollar at POSITION can open inline math."
+(defun dsh-bridge--latex-single-dollar-p (position)
+  "Return non-nil when POSITION holds a lone, unescaped dollar sign.
+A dollar adjacent to another dollar is not a single-dollar delimiter;
+it belongs to a `$$' display form or remains literal."
   (and (eq (char-after position) ?\$)
        (not (dsh-bridge--latex-escaped-at-p position))
-       (let ((next (char-after (1+ position)))
-             (previous (char-before position)))
-         (and next
-              (not (eq next ?\$))
-              (not (memq next '(?\s ?\t ?\n ?\r ?\f)))
-              (not (and previous
-                        (or (eq previous ?\$)
-                            (string-match-p "[[:alnum:]]"
-                                            (char-to-string previous)))))))))
+       (not (eq (char-before position) ?\$))
+       (not (eq (char-after (1+ position)) ?\$))))
 
 (defun dsh-bridge--latex-display-delimited (beg content-start close end)
   "Match a display form delimited by CLOSE and opened at BEG.
@@ -4728,13 +4724,9 @@ point past the opening delimiter."
     (save-excursion
       (goto-char content-start)
       (while (and (not found-end) (search-forward "$" limit t))
-        (let* ((position (1- (point)))
-	       (previous (char-before position))
-               (next (char-after (1+ position))))
-	  (and (not (dsh-bridge--latex-escaped-at-p position))
-               (not (and previous (memq previous '(?\s ?\t ?\n ?\r ?\f))))
-               (not (and next (<= ?0 next ?9)))
-               (setq found-end position)))))
+        (let ((position (1- (point))))
+          (when (dsh-bridge--latex-single-dollar-p position)
+            (setq found-end position)))))
     (or (dsh-bridge--latex-inline-span start content-start found-end 1)
 	(progn (goto-char content-start) nil))))
 
@@ -4762,7 +4754,7 @@ line, or single-line backtick span."
                (not (dsh-bridge--latex-escaped-at-p (point))))
           (setq found (dsh-bridge--latex-inline-paren (point) end)))
          ((and (memq 'inline-dollar dsh-bridge-view-latex-delimiters)
-               (dsh-bridge--latex-dollar-opener-p (point)))
+               (dsh-bridge--latex-single-dollar-p (point)))
           (setq found (dsh-bridge--latex-inline-dollar (point) end)))
          (t
           (forward-char 1))))
