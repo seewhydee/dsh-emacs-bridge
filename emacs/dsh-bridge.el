@@ -4506,27 +4506,19 @@ The await segment appears while a question or approval is pending."
   "Regexp matching the opener of a supported bare display environment.
 Group 1 is the environment name, including a trailing star when present.")
 
-(defconst dsh-bridge--latex-tag-re
-  "\\\\tag\\(?:\\'\\|[^[:alpha:]]\\)"
-  "Regexp matching a TeX \\tag control sequence in an equation source.")
-
 (defconst dsh-bridge--latex-delimiter-re
   (regexp-opt '("$" "\\(" "\\[" "\\begin{"))
   "Regexp matching the start of any supported LaTeX delimiter.
-This is used by `dsh-bridge--latex-tag-equations' to check if there
-might be equations in a reply segment, prior to a more careful scan.")
+This is used by `dsh-bridge--latex-tag-equations' to quickly check if a
+reply might contain equations, prior to a more careful scan.")
 
 (defun dsh-bridge--latex-escaped-at-p (position)
   "Return non-nil if the character at POSITION is backslash-escaped.
 A character is escaped when an odd number of consecutive backslashes
 immediately precede it."
-  (let ((count 0))
-    (save-excursion
-      (goto-char position)
-      (while (eq (char-before) ?\\)
-        (setq count (1+ count))
-        (backward-char)))
-    (= (mod count 2) 1)))
+  (save-excursion
+    (goto-char position)
+    (= (mod (skip-chars-backward "\\\\") 2) 1)))
 
 (defun dsh-bridge--latex-blank-p (beg end)
   "Return non-nil when the buffer text between BEG and END is whitespace."
@@ -4534,12 +4526,6 @@ immediately precede it."
     (goto-char beg)
     (skip-chars-forward " \t\n\r" end)
     (= (point) end)))
-
-(defun dsh-bridge--latex-blank-line-p (beg end)
-  "Return non-nil when a blank line lies between BEG and END."
-  (save-excursion
-    (goto-char beg)
-    (and (re-search-forward "\n[ \t]*\n" end t) t)))
 
 (defun dsh-bridge--latex-code-crossed-p (from to)
   "Return non-nil when an indented-code line lies between FROM and TO.
@@ -4713,7 +4699,10 @@ valid when its body is not blank, contains no blank line, and crosses no
 indented code line."
   (and content-end
        (not (dsh-bridge--latex-blank-p content-start content-end))
-       (not (dsh-bridge--latex-blank-line-p content-start content-end))
+       ;; Check that there's no blank line in the span.
+       (not (save-excursion
+	      (goto-char content-start)
+	      (re-search-forward "\n[ \t]*\n" content-end t)))
        (not (dsh-bridge--latex-code-crossed-p start content-end))
        (list start content-start content-end (+ content-end close-length))))
 

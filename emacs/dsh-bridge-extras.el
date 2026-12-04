@@ -969,9 +969,11 @@ property and overlay already added."
          (display (not (member (buffer-substring-no-properties
                                 block-beg eqn-beg)
                                dsh-bridge-extras--latex-inline-openers)))
-         (renderable (and (not (let ((case-fold-search nil))
-                                 (string-match-p dsh-bridge--latex-tag-re
-                                                 tex)))
+	 ;; Regexp matching a TeX \\tag control sequence in an
+	 ;; equation source.
+	 (tag-re "\\\\tag\\(?:\\'\\|[^[:alpha:]]\\)")
+	 (renderable (and (not (let ((case-fold-search nil))
+                                 (string-match-p tag-re tex)))
                           (<= (length tex) dsh-bridge--latex-max-chars)))
          (id (setq dsh-bridge-extras--latex-next-id
                    (1+ dsh-bridge-extras--latex-next-id)))
