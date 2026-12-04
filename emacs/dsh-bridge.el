@@ -4731,7 +4731,7 @@ point past the opening delimiter."
 	(progn (goto-char content-start) nil))))
 
 (defun dsh-bridge--latex-tag-inline-equation (end)
-  "Search for an inline equation from point to END.
+  "Search for the next inline equation from point to END.
 If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END) specifying
 the start of the equation's opening delimiter, the start of the equation
 text, the end of the equation text, and the end of the closing delimiter
@@ -4741,23 +4741,37 @@ inline equation is found.
 Ignore any unpaired opener (e.g. a $ with no closing $), indented code
 line, or single-line backtick span."
   (save-excursion
-    (let (found)
+    (let* ((styles dsh-bridge-view-latex-delimiters)
+           ;; Find the next construct to act on: a code span,
+           ;; recognized opener, or indented-code line start.
+           (search-re (concat "\\(?:`"
+                              (if (memq 'inline-paren styles) "\\|\\\\(" "")
+                              (if (memq 'inline-dollar styles) "\\|\\$" "")
+                              "\\)"
+                              "\\|^    \\|^\t"))
+           found)
       (while (and (not found) (< (point) end))
-        (cond
-         ((and (bolp) (looking-at "\\(?:    \\|\t\\)"))
-          (forward-line 1))  ; ignore an indented code line
-         ((eq (char-after) ?`)
-          (dsh-bridge--latex-skip-code-span end))
-         ((and (memq 'inline-paren dsh-bridge-view-latex-delimiters)
-               (<= (+ (point) 2) end)
-               (looking-at "\\\\(")
-               (not (dsh-bridge--latex-escaped-at-p (point))))
-          (setq found (dsh-bridge--latex-inline-paren (point) end)))
-         ((and (memq 'inline-dollar dsh-bridge-view-latex-delimiters)
-               (dsh-bridge--latex-single-dollar-p (point)))
-          (setq found (dsh-bridge--latex-inline-dollar (point) end)))
-         (t
-          (forward-char 1))))
+        (if (not (re-search-forward search-re end t))
+            (goto-char end)
+          (let ((beg (match-beginning 0)))
+            (cond
+             ;; Bypass an indented code line.
+             ((memq (char-after beg) '(?\s ?\t))
+              (goto-char beg)
+              (forward-line 1))
+             ;; Bypass a single-line backtick span.
+             ((eq (char-after beg) ?`)
+              (goto-char beg)
+              (dsh-bridge--latex-skip-code-span end))
+             ;; An escaped delimiter is literal; resume after it.
+             ((dsh-bridge--latex-escaped-at-p beg)
+              (goto-char (match-end 0)))
+             ((eq (char-after beg) ?\\)
+              (setq found (dsh-bridge--latex-inline-paren beg end)))
+             ((dsh-bridge--latex-single-dollar-p beg)
+              (setq found (dsh-bridge--latex-inline-dollar beg end)))
+             (t
+              (goto-char (match-end 0)))))))
       found)))
 
 (defun dsh-bridge--latex-tag-equations (end)
