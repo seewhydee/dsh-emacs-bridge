@@ -4500,10 +4500,6 @@ The await segment appears while a question or approval is pending."
 (defconst dsh-bridge--latex-max-span 4000
   "Maximum distance to scan for an equation's closer.")
 
-(defun dsh-bridge--latex-at-p (&optional position)
-  "Return non-nil when POSITION is inside a tagged LaTeX span."
-  (get-text-property (or position (point)) 'dsh-bridge-latex))
-
 (defconst dsh-bridge--latex-block-re
   (concat "\\\\begin{\\(alignat\\*?\\|flalign\\*?\\|multline\\*?\\|"
           "eqnarray\\*?\\|equation\\*?\\|gather\\*?\\|align\\*?\\)\\}")
@@ -4902,17 +4898,13 @@ point.  Ordinary reply text has no inspector fallback."
     (push-button (point)))
    ((dsh-bridge--view-property-at-line 'dsh-bridge-view-answer)
     (dsh-bridge-answer))
-   ;; Check for link at point.  A tagged LaTeX span shows source or an
-   ;; image; Markdown-looking text inside it must not be followed.
-   ((and (not (dsh-bridge--latex-at-p))
-	 (fboundp 'markdown-follow-thing-at-point)
+   ((and (fboundp 'markdown-follow-thing-at-point)
 	 (or (and (fboundp 'markdown-link-p) (markdown-link-p))
              (and (fboundp 'markdown-wiki-link-p) (markdown-wiki-link-p))
              (and (fboundp 'markdown-link-at-pos)
                   (nth 3 (markdown-link-at-pos (point))))))
     (markdown-follow-thing-at-point nil))
-   ((and (not (dsh-bridge--latex-at-p))
-	 (fboundp 'markdown-table-at-point-p)
+   ((and (fboundp 'markdown-table-at-point-p)
 	 (markdown-table-at-point-p)
 	 (fboundp 'markdown-enter-key))
     (markdown-enter-key))
@@ -4997,15 +4989,15 @@ Reference definitions and tagged LaTeX spans are left untagged."
     (while (re-search-forward dsh-bridge--view-link-tag-re end t)
       (let ((pos (seq-some (lambda (group) (match-beginning group))
 			   '(1 2 3 4 5 6))))
-	(when (and pos
-		   (not (dsh-bridge--latex-at-p pos))
-		   ;; A reference definition's URL is not treated
-		   ;; as a link (similar to Markdown mode).
-		   (not (save-excursion
-			  (beginning-of-line)
-			  (looking-at "^ \\{0,3\\}\\[[^]\n]+\\]:"))))
-	  (put-text-property pos (1+ pos)
-			     'dsh-bridge-view-link t))))))
+	(and pos
+	     (not (get-text-property pos 'dsh-bridge-latex))
+	     ;; A URL in a reference definition is not treated as a
+	     ;; link (similar to Markdown mode).
+	     (not (save-excursion
+		    (beginning-of-line)
+		    (looking-at "^ \\{0,3\\}\\[[^]\n]+\\]:")))
+	     (put-text-property pos (1+ pos)
+				'dsh-bridge-view-link t))))))
 
 (defun dsh-bridge--view-link-run-at (position)
   "Return the (BEG . END) range of the link-face run containing POSITION.
@@ -5036,7 +5028,7 @@ are skipped."
 			     (car run) (cdr run))))
 	    (if (and candidate
 		     (> candidate position)
-		     (not (dsh-bridge--latex-at-p candidate))
+		     (not (get-text-property position 'dsh-bridge-latex))
 		     (get-text-property candidate 'dsh-bridge-view-segment))
 		(setq tag candidate)
 	      (setq pos (cdr run))))
@@ -5060,7 +5052,7 @@ are skipped."
 			       (car run) (cdr run))))
 	      (if (and candidate
 		       (< candidate position)
-		       (not (dsh-bridge--latex-at-p candidate))
+		       (not (get-text-property candidate 'dsh-bridge-latex))
 		       (get-text-property candidate 'dsh-bridge-view-segment))
 		  (setq tag candidate)
 		(setq pos (car run))))

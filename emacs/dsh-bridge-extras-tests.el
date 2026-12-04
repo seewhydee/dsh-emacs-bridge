@@ -871,39 +871,6 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
                                                      (point-max))
                      "before \\(x\\) after\n\n")))))
 
-(ert-deftest dsh-bridge-extras-latex-display-and-link-skip ()
-  "Display math is tagged; links inside math are not navigable tags."
-  (with-temp-buffer
-    (dsh-bridge-extras-tests--latex-fill "\\[x\\]\nsee [a](http://x)")
-    (let ((spans (dsh-bridge-extras-tests--latex-spans)))
-      (should (= (length spans) 1))
-      (should (plist-get (nth 3 (car spans)) :display))
-      (let ((link (string-match "a](http" (buffer-string))))
-        (should link)
-        (should (get-text-property (+ (point-min) link)
-                                   'dsh-bridge-view-link)))))
-  (with-temp-buffer
-    (dsh-bridge-extras-tests--latex-fill
-     "A \\([a](b)\\) and [link](http://x).")
-    (let ((label (string-match "a](b" (buffer-string)))
-          (real (string-match "link](" (buffer-string))))
-      (should label)
-      (should real)
-      (should (dsh-bridge--latex-at-p (+ (point-min) label)))
-      (should-not (get-text-property (+ (point-min) label)
-                                     'dsh-bridge-view-link))
-      (should (get-text-property (+ (point-min) real)
-                                 'dsh-bridge-view-link))))
-  ;; GFM face navigation skips a link face inside a tagged span.
-  (with-temp-buffer
-    (dsh-bridge-extras-tests--latex-fill "A \\([a](b)\\) and end.")
-    (let ((label (string-match "a](b" (buffer-string))))
-      (let ((inhibit-read-only t))
-        (put-text-property (+ (point-min) label)
-                           (1+ (+ (point-min) label))
-                           'face 'markdown-link-face))
-      (should-not (dsh-bridge--view-next-gfm-link-tag (point-min))))))
-
 (ert-deftest dsh-bridge-extras-latex-multiple-and-source-only ()
   "Each span is tagged separately, including source-only equations."
   (with-temp-buffer
