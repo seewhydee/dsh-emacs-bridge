@@ -149,30 +149,28 @@ after reloading the `dsh-bridge' library."
 
 (defcustom dsh-bridge-view-latex t
   "Whether LaTeX equations in DSH-View buffers are rendered as images.
-If non-nil, equations identified via `dsh-bridge-view-latex-delimiters'
-are converted into rendered images."
+If non-nil, equations are converted into rendered images."
   :type 'boolean
   :group 'dsh-bridge)
 
 (defcustom dsh-bridge-view-latex-delimiters
   '(inline-paren display-bracket display-dollar display-environment)
   "Equation delimiters recognized in DSH-View reply text.
-The value is a list of symbols, which have the following meanings:
+The value is a list of symbols representing delimiter types:
 
 - `inline-paren': \\(...\\)
 - `inline-dollar': $...$
-- `display-bracket': \\[...\\]
+- `display-bracket': \\\\=[ ... \\\\=]
 - `display-dollar': $$...$$
-- `display-environment': the display environments `equation', `align',
-  `gather', `multline', `eqnarray', `flalign', and `alignat', plus their
-  starred forms.
+- `display-environment': the display environments \"equation\",
+  \"align\", \"gather\", \"multline\", \"eqnarray\", \"flalign\", and
+  \"alignat\", plus their starred forms.
 
-The default list leaves out `inline-dollar', because it commonly leads
-to false positives.
+The default omits `inline-dollar' as it often creates false positives.
 
-The `display-*' forms are only recognized if they occur on standalone
-lines: i.e., at start of a line, preceded by at most three spaces, and
-end at the same line with optional trailing spaces."
+The `display-*' forms are only recognized on standalone lines (at the
+start of a line, preceded by at most three spaces, and ending on the
+same line with optional trailing whitespace)."
   :type '(set (const :tag "Inline parentheses" inline-paren)
               (const :tag "Inline dollars" inline-dollar)
               (const :tag "Display brackets" display-bracket)
@@ -3399,7 +3397,7 @@ protect it from further Markdown interpretation."
       (concat fence pad text pad fence))))
 
 (defconst dsh-bridge--view-fence-open-re
-  "^[ \t]*\\(```+\\|~~~+\\).*"
+  "^[ \t]\\{0,3\\}\\(```+\\|~~~+\\).*"
   "Regexp matching the start of a fenced Markdown code block.
 The first subexpression matches the fence characters (e.g. ```).")
 
@@ -3420,42 +3418,40 @@ then the trimmed text, followed by two newlines (i.e., a blank line)."
 	     (insert dsh-bridge--view-segment-divider)))
       (let* ((start (prog1 (point)
 		      (insert text "\n\n")))
-	     (end (+ start (length text))))
+	     (end (+ start (length text)))
+	     part-next part-end)
 	;; The `dsh-bridge-view-segment' property is put over the
 	;; whole segment, holding its (STEP . TIME) key.  Currently
 	;; only used for tag navigation (tabbing between segments).
 	(add-text-properties start end
 			     (list 'dsh-bridge-view-segment
 				   (dsh-bridge--view-segment-key segment)))
-	;; Scan for code fences, then tag LaTeX equations and/or links
-	;; outside those blocks.  A fenced block closes on a line
-	;; starting with a run of the same character at least as long
-	;; as the opener's.
 	(save-excursion
-	  (let ((part-beg start)
-		part-end)
-	    (while (and part-beg (> end part-beg))
-	      (goto-char part-beg)
-	      ;; Set PART-END to the end of the region to scan (END or
-	      ;; the start of a found block fence), and PART-BEG to
-	      ;; the start of the *next* part (after closer) or nil.
-	      (save-excursion
-		(if (re-search-forward dsh-bridge--view-fence-open-re end t)
-		    (let ((close-re (concat "^[ \t]*"
-					    (match-string 1)
-					    "[ \t]*")))
-		      (setq part-end (match-beginning 0))
-		      (if (re-search-forward close-re end t)
-			  ;; Resume at the next line; the close line itself
-			  ;; is not scanned.
-			  (setq part-beg (min end
-					      (save-excursion
-						(goto-char (match-end 0))
-						(line-beginning-position 2))))
-			(setq part-beg nil)))
-		  (setq part-beg nil part-end end)))
-	      (dsh-bridge--latex-tag-equations part-end)
-	      (dsh-bridge--view-tag-links part-end))))))))
+	  ;; Next, locate fenced code blocks and iterate over parts
+	  ;; *outside* those blocks, tagging equations and links.
+	  ;; Inside the loop, PART-END is the end of an unfenced part,
+	  ;; and PART-NEXT is the start of the *next* part or nil.
+	  (setq part-next start)
+	  (while (and part-next (> end part-next))
+	    (goto-char part-next)
+	    ;; Scan for the next fenced block.  It must start with a
+	    ;; run of ` or ~, and close with a run of the same
+	    ;; character, at least as long as the opener.
+	    (save-excursion
+	      (cond
+	       ((null (re-search-forward dsh-bridge--view-fence-open-re end t))
+		(setq part-next nil part-end end))
+	       ((progn
+		  (setq part-end (match-beginning 0))
+		  (re-search-forward (concat "^[ \t]\\{0,3\\}"
+					     (regexp-quote (match-string 1))
+					     ".*\n?")
+				     end t))
+		(setq part-next (match-end 0)))
+	       (t ; closer failed -- fence extends to the end.
+		(setq part-next nil))))
+	    (dsh-bridge--latex-tag-equations part-end)
+	    (dsh-bridge--view-tag-links part-end)))))))
 
 (defun dsh-bridge--view-insert-thinking (activity)
   "Insert thinking ACTIVITY in the DSH-View buffer.
