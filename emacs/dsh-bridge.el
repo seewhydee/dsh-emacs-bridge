@@ -4488,12 +4488,12 @@ The await segment appears while a question or approval is pending."
 ;;; LaTeX in DSH-View buffers
 
 ;; We scan for equations in DSH-View reply segments, to be replaced
-;; with rendered images.  `dsh-bridge--view-insert-segment' has already
-;; isolated the regions outside fenced code blocks, so the scanner only
-;; has to avoid the remaining code forms: indented code and single-line
-;; backtick spans.  For speed, it finds delimiters directly in the
-;; buffer rather than attempting to parse Markdown.  The occasional
-;; false positive is acceptable.
+;; with rendered images.  The presence of possible equations is first
+;; identified using `dsh-bridge--latex-delimiter-re', followed by a
+;; more careful search using the customizable delimiters specified by
+;; `dsh-bridge-view-latex-delimiters'.  This search tries to exclude
+;; syntactically invalid regions like code spans, but is not meant to
+;; be a strict Markdown/LaTeX parser (we favor speed and simplicity).
 
 (defconst dsh-bridge--latex-max-chars 2500
   "Maximum source length, in characters, of a renderable equation.")
@@ -4501,17 +4501,17 @@ The await segment appears while a question or approval is pending."
 (defconst dsh-bridge--latex-max-span 4000
   "Maximum distance to scan for an equation's closer.")
 
-(defconst dsh-bridge--latex-block-re
-  (concat "\\\\begin{\\(alignat\\*?\\|flalign\\*?\\|multline\\*?\\|"
-          "eqnarray\\*?\\|equation\\*?\\|gather\\*?\\|align\\*?\\)\\}")
-  "Regexp matching the opener of a supported bare display environment.
-Group 1 is the environment name, including a trailing star when present.")
-
 (defconst dsh-bridge--latex-delimiter-re
   (regexp-opt '("$" "\\(" "\\[" "\\begin{"))
   "Regexp matching the start of any supported LaTeX delimiter.
 This is used by `dsh-bridge--latex-tag-equations' to quickly check if a
 reply might contain equations, prior to a more careful scan.")
+
+(defconst dsh-bridge--latex-block-re
+  (concat "\\\\begin{\\(alignat\\*?\\|flalign\\*?\\|multline\\*?\\|"
+          "eqnarray\\*?\\|equation\\*?\\|gather\\*?\\|align\\*?\\)\\}")
+  "Regexp matching the opener of a supported bare display environment.
+Group 1 is the environment name, including a trailing star when present.")
 
 (defun dsh-bridge--latex-escaped-at-p (position)
   "Return non-nil if the character at POSITION is backslash-escaped.
@@ -4527,17 +4527,6 @@ immediately precede it."
     (goto-char beg)
     (skip-chars-forward " \t\n\r" end)
     (= (point) end)))
-
-(defun dsh-bridge--latex-code-crossed-p (from to)
-  "Return non-nil when an indented-code line lies between FROM and TO.
-Only line starts after the line holding FROM, through TO, are considered,
-so the opener's own line is never treated as code."
-  (save-excursion
-    (goto-char from)
-    (forward-line 1)
-    (and (< (point) to)
-         (re-search-forward "^\\(?:    \\|\t\\)" to t)
-         t)))
 
 (defun dsh-bridge--latex-search-unescaped (marker limit)
   "Return the start of the first unescaped MARKER starting before LIMIT.
@@ -4598,19 +4587,17 @@ it belongs to a `$$' display form or remains literal."
 (defun dsh-bridge--latex-display-delimited (beg content-start close end)
   "Match a display form delimited by CLOSE and opened at BEG.
 CONTENT-START is the first position after the opener, and END bounds the
-search.  The first unescaped closer must end its line, and no indented
-code line may lie between the opener and the closer.  Return
+search.  The first unescaped closer must end its line.  Return
 (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
   (let* ((close-length (length close))
          (limit (min end (+ beg dsh-bridge--latex-max-span)))
          (candidate (save-excursion
                       (goto-char content-start)
                       (dsh-bridge--latex-search-unescaped close limit))))
-    (when (and candidate
-               (not (dsh-bridge--latex-blank-p content-start candidate))
-               (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
-               (not (dsh-bridge--latex-code-crossed-p beg candidate)))
-      (list beg content-start candidate (+ candidate close-length)))))
+    (and candidate
+         (not (dsh-bridge--latex-blank-p content-start candidate))
+         (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
+	 (list beg content-start candidate (+ candidate close-length)))))
 
 (defun dsh-bridge--latex-display-environment (beg name end)
   "Match a bare display environment NAME opened at BEG, before END.
@@ -4624,13 +4611,12 @@ Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
          (candidate (save-excursion
                       (goto-char content-start)
                       (dsh-bridge--latex-search-unescaped close limit))))
-    (when (and candidate
-               (not (dsh-bridge--latex-blank-p content-start candidate))
-               (dsh-bridge--latex-at-line-end-p
-                (+ candidate close-length) end)
-               (not (dsh-bridge--latex-code-crossed-p beg candidate)))
-      ;; A display environment's own delimiters are part of its source.
-      (list beg beg (+ candidate close-length) (+ candidate close-length)))))
+    (and candidate
+         (not (dsh-bridge--latex-blank-p content-start candidate))
+         (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
+	 ;; A display environment's own delimiters are part of its source.
+	 (list beg beg
+	       (+ candidate close-length) (+ candidate close-length)))))
 
 (defun dsh-bridge--latex-display-at-line-start (end)
   "Try to match a display equation beginning on the current line.
@@ -4691,15 +4677,13 @@ there is no such equation."
   "Return the inline span at START whose body ends at CONTENT-END, or nil.
 CONTENT-START is the first position after the opener, and CLOSE-LENGTH is
 the length of the closing delimiter that follows CONTENT-END.  A span is
-valid when its body is not blank, contains no blank line, and crosses no
-indented code line."
+valid when its body is not blank and contains no blank line."
   (and content-end
        (not (dsh-bridge--latex-blank-p content-start content-end))
        ;; Check that there's no blank line in the span.
        (not (save-excursion
 	      (goto-char content-start)
 	      (re-search-forward "\n[ \t]*\n" content-end t)))
-       (not (dsh-bridge--latex-code-crossed-p start content-end))
        (list start content-start content-end (+ content-end close-length))))
 
 (defun dsh-bridge--latex-inline-paren (start end)
@@ -4780,11 +4764,12 @@ If an equation is found, call `dsh-bridge-extras-latex-annotate' in the
 `dsh-bridge-extras' library to annotate it.  The search region may be
 assumed to be free of fenced code blocks.
 
-Locate equations by scanning for delimiters, avoiding indented code and
-single-line backtick spans.  Inline math may cross line endings but not
-blank lines; display math must start at a line start and end at a line
-end.  Math in blockquotes, lists, and table cells is scanned as ordinary
-text.  Unclosed and whitespace-only equations are ignored."
+Locate equations by scanning for delimiters.  Indented code lines and
+single-line backtick spans are not scanned for openers.  Inline math may
+cross line endings but not blank lines; display math must start at a line
+start and end at a line end.  Math in blockquotes, lists, and table cells
+is scanned as ordinary text.  Unclosed and whitespace-only equations are
+ignored."
   (and dsh-bridge-view-latex
        dsh-bridge-view-latex-delimiters
        (< (point) end)
@@ -4798,16 +4783,14 @@ text.  Unclosed and whitespace-only equations are ignored."
 	 ;; for display and inline equations from repeating work.
 	 (let (next-display no-next-display)
            (while (< (point) end)
-	     ;; Check if NEXT-DISPLAY is still valid (haven't passed it).
+	     ;; Update NEXT-DISPLAY:
 	     (and next-display (<= (nth 0 next-display) (point))
 		  (setq next-display nil))
-	     ;; If there's no NEXT-DISPLAY, maybe scan for it.  Once we
-	     ;; know there's none, set NO-NEXT-DISPLAY to t to remember.
 	     (when (and (not next-display) (not no-next-display))
 	       (setq next-display (dsh-bridge--latex-tag-display-equation end))
                (unless next-display (setq no-next-display t)))
-             ;; Scan for an inline equation.  If there's none, fall back
-             ;; on the display equation (if any).
+             ;; Scan for an inline equation, falling back on the next
+             ;; display equation (if any).
              (let* ((limit (if next-display (nth 0 next-display) end))
 		    (inline (dsh-bridge--latex-tag-inline-equation limit))
                     (found (or inline next-display)))

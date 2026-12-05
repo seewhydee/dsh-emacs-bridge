@@ -15010,6 +15010,36 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should (equal (dsh-bridge-test--latex-sources "`a\n\\(x\\)\nb` \\(y\\)")
                  '("x" "y"))))
 
+(ert-deftest dsh-bridge-view-latex-indented-body ()
+  "Indentation inside an open equation is not treated as code.
+Only a line where an opener may begin is checked for indentation, so an
+indented body or closer belongs to the equation."
+  ;; Display math commonly indents its body, including the lines of a
+  ;; bare environment such as `align' or `aligned'.
+  (should (equal (dsh-bridge-test--latex-sources "\\[\n    x\n\\]")
+                 '("x")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "$$\n\\begin{aligned}\n    a &= b\n\\end{aligned}\n$$")
+                 '("\\begin{aligned}\n    a &= b\n\\end{aligned}")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\begin{align}\n    a &= b \\\\\n\\end{align}")
+                 '("\\begin{align}\n    a &= b \\\\\n\\end{align}")))
+  ;; The closer's line may be indented too.
+  (should (equal (dsh-bridge-test--latex-sources "\\[\nx\n    \\]")
+                 '("x")))
+  ;; So may a continuation of inline math.
+  (should (equal (dsh-bridge-test--latex-sources "\\(a\n    b\\)")
+                 '("a\n    b")))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "$a\n    b$" '(inline-dollar))
+                 '("a\n    b")))
+  ;; A line that starts at an indented code position still cannot open
+  ;; an equation.
+  (should-not (dsh-bridge-test--latex-spans "    \\(x\\)"))
+  (should-not (dsh-bridge-test--latex-spans "\t\\[x\\]"))
+  (should-not (dsh-bridge-test--latex-spans
+               "    \\begin{align}x\\end{align}")))
+
 (ert-deftest dsh-bridge-view-latex-scans-containers-and-tables ()
   (should (equal (dsh-bridge-test--latex-sources "> \\(x\\)") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "- \\(x\\)") '("x")))
