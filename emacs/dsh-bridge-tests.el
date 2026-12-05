@@ -14976,6 +14976,9 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should (equal (dsh-bridge-test--latex-sources "$$ $$") '("")))
   (should (equal (dsh-bridge-test--latex-sources "$$\n$$") '("")))
   (should (equal (dsh-bridge-test--latex-sources "\\[\n\\]") '("")))
+  ;; An opener may end its line; the body continues on later lines.
+  (should (equal (dsh-bridge-test--latex-sources "$$\nx\n$$") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "\\[\nx\n\\]") '("x")))
   (should-not (dsh-bridge-test--latex-spans "$$$$"))
   (should (equal (dsh-bridge-test--latex-sources "$$100\\$$$")
                  '("100\\$")))
@@ -15105,6 +15108,11 @@ indented body or closer belongs to the equation."
   (should-not (dsh-bridge-test--latex-spans
                "\\begin{pmatrix}1\\end{pmatrix}"))
   (should-not (dsh-bridge-test--latex-spans "\\begin{ALIGN}x\\end{ALIGN}"))
+  ;; An escaped opener is literal: the scan tries only the first
+  ;; non-space character of a line, so it never reads `\\begin' as
+  ;; `\begin'.
+  (should-not (dsh-bridge-test--latex-spans
+               "\\\\begin{align}\nx\\end{align}"))
   ;; The first own end at line end closes; nesting is not counted.
   (should-not (dsh-bridge-test--latex-spans
                "\\begin{align}\\begin{align}x\\end{align}\\end{align}"))

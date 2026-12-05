@@ -4608,58 +4608,43 @@ Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
 	 (list beg beg
 	       (+ candidate close-length) (+ candidate close-length)))))
 
-(defun dsh-bridge--latex-display-at-line-start (end)
-  "Try to match a display equation beginning on the current line.
-Point must be at a line start before END.  Return the equation's
-(BLOCK-BEG EQN-BEG EQN-END BLOCK-END) list, or nil when the line does not
-begin a recognized display form."
-  (save-excursion
-    (let* ((line-end (min end (line-end-position)))
-           (indent (save-excursion
-                     (skip-chars-forward " " line-end)
-                     (- (point) (line-beginning-position)))))
-      ;; A display form may be preceded by at most three spaces; a tab or
-      ;; more leading space is an indented code block.
-      (when (<= indent 3)
-        (goto-char (+ (line-beginning-position) indent))
-        (cond
-         ((and (memq 'display-dollar dsh-bridge-view-latex-delimiters)
-               (<= (+ (point) 2) line-end)
-               (eq (char-after) ?\$)
-               (eq (char-after (1+ (point))) ?\$)
-               (not (eq (char-after (+ (point) 2)) ?\$))
-               (not (dsh-bridge--latex-escaped-at-p (point))))
-          (dsh-bridge--latex-display-delimited
-           (point) (+ (point) 2) "$$" end))
-         ((and (memq 'display-bracket dsh-bridge-view-latex-delimiters)
-               (<= (+ (point) 2) line-end)
-               (eq (char-after) ?\\)
-               (eq (char-after (1+ (point))) ?\[)
-               (not (dsh-bridge--latex-escaped-at-p (point))))
-          (dsh-bridge--latex-display-delimited
-           (point) (+ (point) 2) "\\]" end))
-         ((and (memq 'display-environment dsh-bridge-view-latex-delimiters)
-               (let ((case-fold-search nil))
-                 (looking-at dsh-bridge--latex-block-re))
-               (not (dsh-bridge--latex-escaped-at-p (point))))
-          (dsh-bridge--latex-display-environment
-           (point) (match-string-no-properties 1) end)))))))
-
 (defun dsh-bridge--latex-tag-display-equation (end)
   "Search for a display equation from point to END.
 If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END) specifying
 the start of the equation block (including opener), the start of the
 equation text, the end of the equation text, and the end of the equation
-block respectively.  Point is left unchanged, and the result is nil when
-there is no such equation."
+block respectively.  Otherwise, return nil.  Point is left unchanged."
   (save-excursion
-    (unless (bolp)
-      (forward-line 1))
-    (let (found)
+    (let ((case-fold-search nil) ; LaTeX block names are case-sensitive
+	  indent found)
+      (unless (bolp)
+	(forward-line 1))
+      (setq indent (skip-chars-forward " "))
       (while (and (not found) (< (point) end))
-        (setq found (dsh-bridge--latex-display-at-line-start end))
-        (unless found
-          (forward-line 1)))
+	;; Point is at the first non-space character (or end) of the
+	;; line.  If there were more than three leading spaces, this
+	;; is an indented code block; skip it.  Otherwise, look for a
+	;; display equation starting here.  Since only spaces were
+	;; skipped, an opener here cannot be backslash-escaped.
+	(cond
+	 ((> indent 3))
+	 ((and (memq 'display-dollar dsh-bridge-view-latex-delimiters)
+	       (looking-at "\\$\\$")
+	       ;; A third dollar belongs to a literal run, not an opener.
+	       (not (eq (char-after (+ (point) 2)) ?\$)))
+	  (setq found (dsh-bridge--latex-display-delimited
+		       (point) (+ (point) 2) "$$" end)))
+         ((and (memq 'display-bracket dsh-bridge-view-latex-delimiters)
+	       (looking-at "\\\\\\["))
+	  (setq found (dsh-bridge--latex-display-delimited
+		       (point) (+ (point) 2) "\\]" end)))
+         ((and (memq 'display-environment dsh-bridge-view-latex-delimiters)
+               (looking-at dsh-bridge--latex-block-re))
+	  (setq found (dsh-bridge--latex-display-environment
+		       (point) (match-string-no-properties 1) end))))
+	(unless found
+	  (forward-line 1)
+	  (setq indent (skip-chars-forward " "))))
       found)))
 
 (defun dsh-bridge--latex-inline-span (start content-start content-end
