@@ -847,6 +847,11 @@ IDs are never reused, so a stale response cannot match a rebuilt span.")
 (defconst dsh-bridge-extras--latex-max-batch 50
   "Most equations sent in one request; the host refuses more.")
 
+(defconst dsh-bridge-extras--latex-max-chars 2500
+  "Maximum source length, in characters, of an equation to render.
+This is deliberately below the host's own TeX cap, so an over-long
+equation stays source instead of being sent and refused.")
+
 (defconst dsh-bridge-extras--latex-max-pending 500
   "Most spans that may wait for rendering.
 Beyond this the surplus stays source-only, so a pathological reply cannot
@@ -972,9 +977,13 @@ property and overlay already added."
 	 ;; Regexp matching a TeX \\tag control sequence in an
 	 ;; equation source.
 	 (tag-re "\\\\tag\\(?:\\'\\|[^[:alpha:]]\\)")
-	 (renderable (and (not (let ((case-fold-search nil))
+	 ;; A whitespace-only body (`$ $') is still a span, as on the web,
+	 ;; but the host refuses empty TeX; keep its source instead.
+	 (renderable (and (not (string-empty-p tex))
+                          (not (let ((case-fold-search nil))
                                  (string-match-p tag-re tex)))
-                          (<= (length tex) dsh-bridge--latex-max-chars)))
+                          (<= (length tex)
+                              dsh-bridge-extras--latex-max-chars)))
          (id (setq dsh-bridge-extras--latex-next-id
                    (1+ dsh-bridge-extras--latex-next-id)))
          (plist (list :id id :source source :tex tex

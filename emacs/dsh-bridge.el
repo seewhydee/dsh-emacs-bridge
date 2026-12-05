@@ -4495,9 +4495,6 @@ The await segment appears while a question or approval is pending."
 ;; syntactically invalid regions like code spans, but is not meant to
 ;; be a strict Markdown/LaTeX parser (we favor speed and simplicity).
 
-(defconst dsh-bridge--latex-max-chars 2500
-  "Maximum source length, in characters, of a renderable equation.")
-
 (defconst dsh-bridge--latex-max-span 4000
   "Maximum distance to scan for an equation's closer.")
 
@@ -4520,13 +4517,6 @@ immediately precede it."
   (save-excursion
     (goto-char position)
     (= (mod (skip-chars-backward "\\\\") 2) 1)))
-
-(defun dsh-bridge--latex-blank-p (beg end)
-  "Return non-nil when the buffer text between BEG and END is whitespace."
-  (save-excursion
-    (goto-char beg)
-    (skip-chars-forward " \t\n\r" end)
-    (= (point) end)))
 
 (defun dsh-bridge--latex-search-unescaped (marker limit)
   "Return the start of the first unescaped MARKER starting before LIMIT.
@@ -4595,7 +4585,8 @@ search.  The first unescaped closer must end its line.  Return
                       (goto-char content-start)
                       (dsh-bridge--latex-search-unescaped close limit))))
     (and candidate
-         (not (dsh-bridge--latex-blank-p content-start candidate))
+         ;; A whitespace-only body is a span; an empty one is not.
+         (< content-start candidate)
          (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
 	 (list beg content-start candidate (+ candidate close-length)))))
 
@@ -4612,7 +4603,6 @@ Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
                       (goto-char content-start)
                       (dsh-bridge--latex-search-unescaped close limit))))
     (and candidate
-         (not (dsh-bridge--latex-blank-p content-start candidate))
          (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
 	 ;; A display environment's own delimiters are part of its source.
 	 (list beg beg
@@ -4677,9 +4667,11 @@ there is no such equation."
   "Return the inline span at START whose body ends at CONTENT-END, or nil.
 CONTENT-START is the first position after the opener, and CLOSE-LENGTH is
 the length of the closing delimiter that follows CONTENT-END.  A span is
-valid when its body is not blank and contains no blank line."
+valid when its body is non-empty (whitespace alone counts) and contains no
+blank line."
   (and content-end
-       (not (dsh-bridge--latex-blank-p content-start content-end))
+       ;; A zero-length body is not a span; the companion cannot annotate it.
+       (< content-start content-end)
        ;; Check that there's no blank line in the span.
        (not (save-excursion
 	      (goto-char content-start)
@@ -4768,8 +4760,8 @@ Locate equations by scanning for delimiters.  Indented code lines and
 single-line backtick spans are not scanned for openers.  Inline math may
 cross line endings but not blank lines; display math must start at a line
 start and end at a line end.  Math in blockquotes, lists, and table cells
-is scanned as ordinary text.  Unclosed and whitespace-only equations are
-ignored."
+is scanned as ordinary text.  Unclosed and zero-length equations are
+ignored; a whitespace-only body is a span."
   (and dsh-bridge-view-latex
        dsh-bridge-view-latex-delimiters
        (< (point) end)

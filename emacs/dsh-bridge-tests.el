@@ -14946,8 +14946,10 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should (equal (dsh-bridge-test--latex-sources "\\(x\ny\nz\\)")
                  '("x\ny\nz")))
   (should-not (dsh-bridge-test--latex-spans "\\(x\n\ny\\)"))
+  ;; A zero-length body is not a span; a whitespace-only body is, as
+  ;; DSH's web UI parses it.
   (should-not (dsh-bridge-test--latex-spans "\\(\\)"))
-  (should-not (dsh-bridge-test--latex-spans "\\( \\)"))
+  (should (equal (dsh-bridge-test--latex-sources "\\( \\)") '("")))
   ;; Escape parity applies to opening and closing delimiters.
   (should-not (dsh-bridge-test--latex-spans "\\\\(x\\)"))
   (should-not (dsh-bridge-test--latex-spans "\\(a\\\\)"))
@@ -14970,7 +14972,11 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should-not (dsh-bridge-test--latex-spans "$$x$$ trailing"))
   (should-not (dsh-bridge-test--latex-spans "$$x$$ $$y$$"))
   (should-not (dsh-bridge-test--latex-spans "$$x"))
-  (should-not (dsh-bridge-test--latex-spans "$$\n$$"))
+  ;; A whitespace-only display body is a span; a zero-length one is not.
+  (should (equal (dsh-bridge-test--latex-sources "$$ $$") '("")))
+  (should (equal (dsh-bridge-test--latex-sources "$$\n$$") '("")))
+  (should (equal (dsh-bridge-test--latex-sources "\\[\n\\]") '("")))
+  (should-not (dsh-bridge-test--latex-spans "$$$$"))
   (should (equal (dsh-bridge-test--latex-sources "$$100\\$$$")
                  '("100\\$")))
   (should (equal (dsh-bridge-test--latex-sources "\\[x \\\\] y\\]")
@@ -15069,6 +15075,9 @@ indented body or closer belongs to the equation."
                  '("x")))
   (should (equal (dsh-bridge-test--latex-sources "$x $" '(inline-dollar))
                  '("x")))
+  ;; A whitespace-only body is a span, as it is on the web.
+  (should (equal (dsh-bridge-test--latex-sources "$ $" '(inline-dollar))
+                 '("")))
   (should (equal (dsh-bridge-test--latex-sources "$x$5" '(inline-dollar))
                  '("x")))
   (should (equal (dsh-bridge-test--latex-sources "$ \\sin(x) $"
@@ -15106,7 +15115,11 @@ indented body or closer belongs to the equation."
                "\\begin{align}x\\end{align} y"))
   (should-not (dsh-bridge-test--latex-spans
                "prose \\begin{align}x\\end{align}"))
-  (should-not (dsh-bridge-test--latex-spans "\\begin{align}\\end{align}"))
+  ;; An environment's own delimiters are part of its source, so an empty
+  ;; body still has a non-empty TeX range.
+  (should (equal (dsh-bridge-test--latex-sources
+                  "\\begin{align}\\end{align}")
+                 '("\\begin{align}\\end{align}")))
   ;; An environment inside a delimited form inherits the delimiter's rules.
   (should (equal (dsh-bridge-test--latex-sources
                   "$$\\begin{align}x\\end{align}$$")
@@ -15165,7 +15178,9 @@ indented body or closer belongs to the equation."
   (should-not (dsh-bridge-test--latex-spans "\\(x\n\ny\\)"))
   (should-not (dsh-bridge-test--latex-spans "\\[x"))
   (should-not (dsh-bridge-test--latex-spans "$$x"))
-  (should-not (dsh-bridge-test--latex-spans "$$\n$$"))
+  ;; The web parses whitespace-only math as a node; only a zero-length
+  ;; body stays literal here.
+  (should (equal (dsh-bridge-test--latex-sources "$$\n$$") '("")))
   (should-not (dsh-bridge-test--latex-spans "\\(\\)"))
   (should-not (dsh-bridge-test--latex-spans "$$x$$ trailing"))
   (should-not (dsh-bridge-test--latex-spans "$$x$$ $$y$$"))
