@@ -4469,19 +4469,97 @@ Declined: non-file URLs, plain links with no line, unknown fragments."
       (should (null line)))))
 
 (ert-deftest dsh-bridge-view-enter-follows-link ()
-  "RET follows a Markdown link and refuses an ordinary reply line."
+  "RET follows a Markdown link, tested within its line.
+The follow must not see earlier lines, but may see the rest of the buffer.
+Ordinary reply text is still refused."
   (with-temp-buffer
     (dsh-bridge-view-mode)
+    (let ((inhibit-read-only t))
+      (insert "Reply text.\n\nSee [x.el:1](x.el#L1) here.\n\nordinary line\n"))
+    (goto-char (point-min))
+    (search-forward "x.el")
     (let ((followed nil))
       (cl-letf (((symbol-function 'markdown-follow-thing-at-point)
-                 (lambda (_arg) (setq followed t)))
+                 (lambda (_arg)
+                   (setq followed (list (buffer-narrowed-p)
+                                        (point-min) (point-max)))))
                 ((symbol-function 'markdown-link-p) (lambda () t))
                 ((symbol-function 'markdown-wiki-link-p) (lambda () nil))
                 ((symbol-function 'markdown-link-at-pos) (lambda (&rest _) nil)))
         (dsh-bridge-view-enter)
-        (should followed)
+        (should (equal followed (list t (line-beginning-position)
+                                      (point-max))))
         (cl-letf (((symbol-function 'markdown-link-p) (lambda () nil)))
           (should-error (dsh-bridge-view-enter) :type 'user-error))))))
+
+(ert-deftest dsh-bridge-view-enter-ignores-cross-line-markdown-link ()
+  "RET does not follow a link whose match crosses a line break.
+Markdown mode's inline-link regexp lets the link text span lines, so one
+stray `[' pairs with a later `](...)' and `markdown-link-p' reports a link
+at every point between the two.  Here the emulated match begins on the
+first line and ends on the last, so RET on the prose between them must
+fall through to the activity item instead of following the later link."
+  (with-temp-buffer
+    (dsh-bridge-view-mode)
+    (let ((inhibit-read-only t))
+      (insert "thinking `\\[` line\n\n")
+      (let ((start (point)))
+        (insert "plain prose line")
+        (add-text-properties start (point) '(dsh-bridge-activity (1 . 0))))
+      (insert "\n\n- [x](y) link\n"))
+    (goto-char (point-min))
+    (search-forward "prose")
+    (let ((followed nil)
+          (inspected nil))
+      (cl-letf (((symbol-function 'markdown-follow-thing-at-point)
+                 (lambda (_arg) (setq followed t)))
+                ((symbol-function 'markdown-link-p)
+                 (lambda ()
+                   (let ((beg (save-excursion
+                                (goto-char (point-min))
+                                (and (search-forward "[" nil t)
+                                     (1- (point)))))
+                         (end (save-excursion
+                                (goto-char (point-min))
+                                (and (search-forward "](" nil t)
+                                     (1+ (point))))))
+                     (and beg end (<= beg (point)) (<= (point) end)))))
+                ((symbol-function 'markdown-wiki-link-p) (lambda () nil))
+                ((symbol-function 'markdown-link-at-pos) (lambda (&rest _) nil))
+                ((symbol-function 'dsh-bridge-extras-inspect-item)
+                 (lambda () (interactive) (setq inspected t))))
+        (dsh-bridge-view-enter))
+      (should-not followed)
+      (should inspected))))
+
+(ert-deftest dsh-bridge-view-enter-ignores-real-cross-line-link ()
+  "RET does not follow a real Markdown match spanning several lines.
+Markdown mode's inline-link regexp lets the link text cross line breaks,
+so the `\\[' of an inline code span pairs with a later `](...)' and
+`markdown-link-p' reports a link at every point between the two.  Only
+runs when Markdown mode is loadable; the emulated test above covers the
+same guard without it."
+  (when (require 'markdown-mode nil t)
+    (with-temp-buffer
+      (dsh-bridge-view-mode)
+      (let ((inhibit-read-only t))
+        (insert "thinking `\\[` line\n\n")
+        (let ((start (point)))
+          (insert "plain prose line")
+          (add-text-properties start (point) '(dsh-bridge-activity (1 . 0))))
+        (insert "\n\n- [x](y.el#L1) link\n"))
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "prose")
+      (let ((opened nil)
+            (inspected nil))
+        (cl-letf (((symbol-function 'find-file)
+                   (lambda (file &rest _) (setq opened file)))
+                  ((symbol-function 'dsh-bridge-extras-inspect-item)
+                   (lambda () (interactive) (setq inspected t))))
+          (dsh-bridge-view-enter))
+        (should-not opened)
+        (should inspected)))))
 
 (ert-deftest dsh-bridge-view-enter-visits-changed-file ()
   "RET activates a changed-file button before considering inspection."

@@ -4822,12 +4822,23 @@ point.  Ordinary reply text has no inspector fallback."
     (push-button (point)))
    ((dsh-bridge--view-property-at-line 'dsh-bridge-view-answer)
     (dsh-bridge-answer))
-   ((and (fboundp 'markdown-follow-thing-at-point)
-	 (or (and (fboundp 'markdown-link-p) (markdown-link-p))
-             (and (fboundp 'markdown-wiki-link-p) (markdown-wiki-link-p))
-             (and (fboundp 'markdown-link-at-pos)
-                  (nth 3 (markdown-link-at-pos (point))))))
-    (markdown-follow-thing-at-point nil))
+   ;; Try using Markdown mode's link-follower.  But beware: its
+   ;; inline-link regexp lets the link text span line breaks, so
+   ;; restrict to the current line first.
+   ((when (fboundp 'markdown-follow-thing-at-point)
+      ;; Markdown mode consults `syntax-ppss', so propertize up to the
+      ;; line before restricting.
+      (when (fboundp 'syntax-propertize)
+	(syntax-propertize (line-end-position)))
+      (save-restriction
+	(narrow-to-region (line-beginning-position) (line-end-position))
+	(or (and (fboundp 'markdown-link-p) (markdown-link-p))
+	    (and (fboundp 'markdown-wiki-link-p) (markdown-wiki-link-p))
+	    (and (fboundp 'markdown-link-at-pos)
+		 (nth 3 (markdown-link-at-pos (point)))))))
+    (save-restriction
+      (narrow-to-region (line-beginning-position) (point-max))
+      (markdown-follow-thing-at-point nil)))
    ((and (fboundp 'markdown-table-at-point-p)
 	 (markdown-table-at-point-p)
 	 (fboundp 'markdown-enter-key))
