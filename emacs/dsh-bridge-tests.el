@@ -14829,7 +14829,7 @@ meaningful within one instance."
 ;;; LaTeX scanning in reply bodies
 
 (defconst dsh-bridge-test--latex-styles
-  '(inline-paren display-bracket display-dollar display-environment)
+  '(inline-paren display-bracket display-dollar)
   "The default LaTeX delimiter styles used by the scanner tests.")
 
 (defun dsh-bridge-test--latex-collect (insert &optional styles)
@@ -14928,11 +14928,10 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should (equal (dsh-bridge-test--latex-sources "$x$" '(inline-dollar))
                  '("x")))
   (should-not (dsh-bridge-test--latex-spans "$x$"))
-  (should (equal (dsh-bridge-test--latex-sources
-                  "\\begin{align}x\\end{align}" '(display-environment))
-                 '("\\begin{align}x\\end{align}")))
+  ;; The removed `display-environment' style is ignored if a saved
+  ;; customization still names it.
   (should-not (dsh-bridge-test--latex-spans
-               "\\begin{align}x\\end{align}" '(display-bracket)))
+               "\\begin{align}x\\end{align}" '(display-environment)))
   ;; Unknown symbols are ignored wherever they appear in the list.
   (should (equal (dsh-bridge-test--latex-sources
                   "\\(x\\)" '(unknown inline-paren))
@@ -15023,16 +15022,13 @@ exercises the fenced-code isolation that precedes equation scanning."
   "Indentation inside an open equation is not treated as code.
 Only a line where an opener may begin is checked for indentation, so an
 indented body or closer belongs to the equation."
-  ;; Display math commonly indents its body, including the lines of a
-  ;; bare environment such as `align' or `aligned'.
+  ;; Display math commonly indents its body, including environment
+  ;; lines inside the delimiters.
   (should (equal (dsh-bridge-test--latex-sources "\\[\n    x\n\\]")
                  '("x")))
   (should (equal (dsh-bridge-test--latex-sources
                   "$$\n\\begin{aligned}\n    a &= b\n\\end{aligned}\n$$")
                  '("\\begin{aligned}\n    a &= b\n\\end{aligned}")))
-  (should (equal (dsh-bridge-test--latex-sources
-                  "\\begin{align}\n    a &= b \\\\\n\\end{align}")
-                 '("\\begin{align}\n    a &= b \\\\\n\\end{align}")))
   ;; The closer's line may be indented too.
   (should (equal (dsh-bridge-test--latex-sources "\\[\nx\n    \\]")
                  '("x")))
@@ -15045,9 +15041,7 @@ indented body or closer belongs to the equation."
   ;; A line that starts at an indented code position still cannot open
   ;; an equation.
   (should-not (dsh-bridge-test--latex-spans "    \\(x\\)"))
-  (should-not (dsh-bridge-test--latex-spans "\t\\[x\\]"))
-  (should-not (dsh-bridge-test--latex-spans
-               "    \\begin{align}x\\end{align}")))
+  (should-not (dsh-bridge-test--latex-spans "\t\\[x\\]")))
 
 (ert-deftest dsh-bridge-view-latex-scans-containers-and-tables ()
   (should (equal (dsh-bridge-test--latex-sources "> \\(x\\)") '("x")))
@@ -15093,48 +15087,26 @@ indented body or closer belongs to the equation."
   ;; A dollar adjacent to another dollar is a display form, not inline.
   (should-not (dsh-bridge-test--latex-spans "$$x$$" '(inline-dollar))))
 
-(ert-deftest dsh-bridge-view-latex-environments ()
-  (dolist (name '("equation" "equation*" "align" "align*"
-                  "gather" "gather*" "multline" "multline*"
-                  "eqnarray" "eqnarray*" "flalign" "flalign*"
-                  "alignat" "alignat*"))
-    (let ((text (format "\\begin{%s}x=1\\end{%s}" name name)))
-      (should (equal (dsh-bridge-test--latex-sources text) (list text)))))
-  ;; `displaymath', unsupported names, and uppercase names stay literal.
-  (should-not (dsh-bridge-test--latex-spans
-               "\\begin{displaymath}x\\end{displaymath}"))
-  (should-not (dsh-bridge-test--latex-spans
-               "\\begin{displaymath*}x\\end{displaymath*}"))
-  (should-not (dsh-bridge-test--latex-spans
-               "\\begin{pmatrix}1\\end{pmatrix}"))
-  (should-not (dsh-bridge-test--latex-spans "\\begin{ALIGN}x\\end{ALIGN}"))
-  ;; An escaped opener is literal: the scan tries only the first
-  ;; non-space character of a line, so it never reads `\\begin' as
-  ;; `\begin'.
-  (should-not (dsh-bridge-test--latex-spans
-               "\\\\begin{align}\nx\\end{align}"))
-  ;; The first own end at line end closes; nesting is not counted.
-  (should-not (dsh-bridge-test--latex-spans
-               "\\begin{align}\\begin{align}x\\end{align}\\end{align}"))
-  (should (equal (dsh-bridge-test--latex-sources
-                  "\\begin{align}x\\end{gather}\\end{align}")
-                 '("\\begin{align}x\\end{gather}\\end{align}")))
-  (should-not (dsh-bridge-test--latex-spans
-               "\\begin{align}x\\end{align} y"))
-  (should-not (dsh-bridge-test--latex-spans
-               "prose \\begin{align}x\\end{align}"))
-  ;; An environment's own delimiters are part of its source, so an empty
-  ;; body still has a non-empty TeX range.
-  (should (equal (dsh-bridge-test--latex-sources
-                  "\\begin{align}\\end{align}")
-                 '("\\begin{align}\\end{align}")))
-  ;; An environment inside a delimited form inherits the delimiter's rules.
+(ert-deftest dsh-bridge-view-latex-bare-environments-ignored ()
+  "Bare display environments are not a supported delimiter.
+DSH's web UI does not parse them, so the scanner leaves them literal."
+  (dolist (text '("\\begin{equation}x\\end{equation}"
+                  "\\begin{equation}foo\n\\end{equation} asdf"
+                  "\\begin{align}\n    a &= b \\\\\n\\end{align}"
+                  "\\begin{ALIGN}x\\end{ALIGN}"))
+    (should-not (dsh-bridge-test--latex-spans text)))
+  ;; A segment of only environment text fails the fast delimiter check,
+  ;; so no span search starts.
+  (should-not (dsh-bridge-test--latex-segment-spans
+               "\\begin{equation}x\\end{equation}"))
+  ;; Environment text inside a display delimiter is still content.
   (should (equal (dsh-bridge-test--latex-sources
                   "$$\\begin{align}x\\end{align}$$")
                  '("\\begin{align}x\\end{align}")))
+  ;; Literal environment text does not block inline math beside it.
   (should (equal (dsh-bridge-test--latex-sources
-                  "\\begin{align}x\n\ny\\end{align}")
-                 '("\\begin{align}x\n\ny\\end{align}"))))
+                  "\\begin{align}x\\end{align} \\(y\\)")
+                 '("y"))))
 
 (ert-deftest dsh-bridge-view-latex-max-span ()
   ;; A closer beyond the per-candidate search limit stays literal.
@@ -15156,9 +15128,6 @@ indented body or closer belongs to the equation."
                  '("y")))
   (should (equal (dsh-bridge-test--latex-sources
                   "$$x$$ trailing \\(y\\)")
-                 '("y")))
-  (should (equal (dsh-bridge-test--latex-sources
-                  "\\begin{align}x\\end{align} trailing \\(y\\)")
                  '("y")))
   ;; Recovering other inline math must not resurrect failed display dollars.
   (dolist (text '("$$x$$ trailing" "$$5 and $$10" "$$x$$ $$y$$"))
@@ -15198,10 +15167,6 @@ indented body or closer belongs to the equation."
   (should (equal (dsh-bridge-test--latex-sources
                   "| a | b |\n| --- | --- |\n| \\(x\\) |")
                  '("x")))
-  ;; Bare environments are a local extension.
-  (should (equal (dsh-bridge-test--latex-sources
-                  "\\begin{align}x\\end{align}")
-                 '("\\begin{align}x\\end{align}")))
   ;; Sources are trimmed, but the full delimited span is recorded.
   (let ((span (car (dsh-bridge-test--latex-spans "\\[\n  x  \n\\]"))))
     (should (equal (nth 5 span) "x"))

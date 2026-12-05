@@ -224,9 +224,11 @@ block summaries.
 #### LaTeX equations
 
 When the display is graphical and supports SVG images, LaTeX in replies is
-rendered as images: `\(...\)` inline, and `\[...\]`, `$$...$$`, or a bare
-display environment as display math.  The plugin carries its own MathJax
-renderer, so no MathJax, TeX distribution, or other package needs installing.
+rendered as images: `\(...\)` inline, and `\[...\]` or `$$...$$` as display
+math.  Bare environments such as `\begin{equation}...\end{equation}` are
+not recognized; put one inside a display delimiter to render it.  The
+plugin carries its own MathJax renderer, so no MathJax, TeX distribution,
+or other package needs installing.
 
 The source text is never replaced.  Copy, search, and turning rendering off
 still see the delimiters and TeX as written; pending or failed equations show

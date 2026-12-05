@@ -154,7 +154,7 @@ If non-nil, equations are converted into rendered images."
   :group 'dsh-bridge)
 
 (defcustom dsh-bridge-view-latex-delimiters
-  '(inline-paren display-bracket display-dollar display-environment)
+  '(inline-paren display-bracket display-dollar)
   "Equation delimiters recognized in DSH-View reply text.
 The value is a list of symbols representing delimiter types:
 
@@ -162,21 +162,19 @@ The value is a list of symbols representing delimiter types:
 - `inline-dollar': $...$
 - `display-bracket': \\\\=[ ... \\\\=]
 - `display-dollar': $$...$$
-- `display-environment': the display environments \"equation\",
-  \"align\", \"gather\", \"multline\", \"eqnarray\", \"flalign\", and
-  \"alignat\", plus their starred forms.
 
 The default omits `inline-dollar'.  If included, this matches unescaped
 $...$ pairs, so discussions of currency may be mistaken for math.
 
-The `display-*' forms are only recognized on standalone lines (at the
-start of a line, preceded by at most three spaces, and ending on the
-same line with optional trailing whitespace)."
+The `display-*' forms must start at the beginning of a line, preceded by
+at most three spaces, and their closing delimiter must end a line (only
+whitespace may follow it).  A display equation's body may span lines.
+Bare display environments such as \\begin{equation}...\\end{equation}
+are not recognized; include one inside a display delimiter to render it."
   :type '(set (const :tag "Inline parentheses" inline-paren)
               (const :tag "Inline dollars" inline-dollar)
               (const :tag "Display brackets" display-bracket)
-              (const :tag "Display dollars" display-dollar)
-              (const :tag "Display environments" display-environment))
+              (const :tag "Display dollars" display-dollar))
   :group 'dsh-bridge)
 
 (defcustom dsh-bridge-receive-pop t
@@ -4499,16 +4497,10 @@ The await segment appears while a question or approval is pending."
   "Maximum distance to scan for an equation's closer.")
 
 (defconst dsh-bridge--latex-delimiter-re
-  (regexp-opt '("$" "\\(" "\\[" "\\begin{"))
+  (regexp-opt '("$" "\\(" "\\["))
   "Regexp matching the start of any supported LaTeX delimiter.
 This is used by `dsh-bridge--latex-tag-equations' to quickly check if a
 reply might contain equations, prior to a more careful scan.")
-
-(defconst dsh-bridge--latex-block-re
-  (concat "\\\\begin{\\(alignat\\*?\\|flalign\\*?\\|multline\\*?\\|"
-          "eqnarray\\*?\\|equation\\*?\\|gather\\*?\\|align\\*?\\)\\}")
-  "Regexp matching the opener of a supported bare display environment.
-Group 1 is the environment name, including a trailing star when present.")
 
 (defun dsh-bridge--latex-escaped-at-p (position)
   "Return non-nil if the character at POSITION is backslash-escaped.
@@ -4590,24 +4582,6 @@ search.  The first unescaped closer must end its line.  Return
          (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
 	 (list beg content-start candidate (+ candidate close-length)))))
 
-(defun dsh-bridge--latex-display-environment (beg name end)
-  "Match a bare display environment NAME opened at BEG, before END.
-The first `\\end{name}' at line end closes it; nesting is not counted.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
-  (let* ((open (concat "\\begin{" name "}"))
-         (close (concat "\\end{" name "}"))
-         (content-start (+ beg (length open)))
-         (close-length (length close))
-         (limit (min end (+ beg dsh-bridge--latex-max-span)))
-         (candidate (save-excursion
-                      (goto-char content-start)
-                      (dsh-bridge--latex-search-unescaped close limit))))
-    (and candidate
-         (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
-	 ;; A display environment's own delimiters are part of its source.
-	 (list beg beg
-	       (+ candidate close-length) (+ candidate close-length)))))
-
 (defun dsh-bridge--latex-tag-display-equation (end)
   "Search for a display equation from point to END.
 If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END) specifying
@@ -4615,8 +4589,7 @@ the start of the equation block (including opener), the start of the
 equation text, the end of the equation text, and the end of the equation
 block respectively.  Otherwise, return nil.  Point is left unchanged."
   (save-excursion
-    (let ((case-fold-search nil) ; LaTeX block names are case-sensitive
-	  indent found)
+    (let (indent found)
       (unless (bolp)
 	(forward-line 1))
       (setq indent (skip-chars-forward " "))
@@ -4637,11 +4610,7 @@ block respectively.  Otherwise, return nil.  Point is left unchanged."
          ((and (memq 'display-bracket dsh-bridge-view-latex-delimiters)
 	       (looking-at "\\\\\\["))
 	  (setq found (dsh-bridge--latex-display-delimited
-		       (point) (+ (point) 2) "\\]" end)))
-         ((and (memq 'display-environment dsh-bridge-view-latex-delimiters)
-               (looking-at dsh-bridge--latex-block-re))
-	  (setq found (dsh-bridge--latex-display-environment
-		       (point) (match-string-no-properties 1) end))))
+		       (point) (+ (point) 2) "\\]" end))))
 	(unless found
 	  (forward-line 1)
 	  (setq indent (skip-chars-forward " "))))

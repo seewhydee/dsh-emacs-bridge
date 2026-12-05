@@ -945,9 +945,8 @@ Each value is a plist with :image, :bytes, and :serial.")
   "Tag the LaTeX span between BLOCK-BEG and BLOCK-END.
 BLOCK-BEG through BLOCK-END covers the equation and its delimiters; that
 is the text the overlay covers and the copy-source command yields.
-EQN-BEG and EQN-END delimit the TeX source inside it, which excludes the
-delimiters except for a display environment, whose delimiters are part
-of the source.
+EQN-BEG and EQN-END delimit the TeX source inside it, excluding the
+delimiters.
 
 The span gets a `dsh-bridge-latex' property and an overlay with
 `help-echo', `mouse-face', and the copy-source keymap.  Renderable spans
@@ -1740,8 +1739,8 @@ Return nil, so a caller can use the result as a failure value."
 
 (defun dsh-bridge-extras-latex-copy-source ()
   "Copy the TeX source of the LaTeX span at point.
-The full delimited span is copied, including \\(...\\), \\[...\\], or a
-bare environment, so it can be pasted back into a document."
+The full delimited span is copied, including \\(...\\), \\[...\\], or
+$$...$$, so it can be pasted back into a document."
   (interactive)
   (let ((source (plist-get (dsh-bridge-extras--latex-plist-at-point)
                            :source)))
