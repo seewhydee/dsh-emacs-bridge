@@ -14915,9 +14915,9 @@ meaningful within one instance."
 INSERT runs with the buffer current.  STYLES overrides the default
 `dsh-bridge-test--latex-styles'.  The optional companion is stubbed out,
 so this tests the baseline scanner's span boundaries: each returned span
-is (BLOCK-BEG EQN-BEG EQN-END BLOCK-END SPAN TEX), where SPAN is the
-delimited text and TEX is the trimmed source between EQN-BEG and
-EQN-END."
+is (BLOCK-BEG EQN-BEG EQN-END BLOCK-END SPAN TEX DISPLAY), where SPAN is
+the delimited text, TEX is the trimmed source between EQN-BEG and
+EQN-END, and DISPLAY is the display-math flag."
   (with-temp-buffer
     (let ((dsh-bridge-view-latex t)
           (dsh-bridge-view-latex-delimiters
@@ -14930,13 +14930,14 @@ EQN-END."
                        feature
                      (funcall real-require feature filename noerror))))
                 ((symbol-function 'dsh-bridge-extras-latex-annotate)
-                 (lambda (block-beg eqn-beg eqn-end block-end)
+                 (lambda (block-beg eqn-beg eqn-end block-end display)
                    (push (list block-beg eqn-beg eqn-end block-end
                                (buffer-substring-no-properties
                                 block-beg block-end)
                                (string-trim
                                 (buffer-substring-no-properties
-                                 eqn-beg eqn-end)))
+                                 eqn-beg eqn-end))
+                               display)
                          spans))))
         (funcall insert))
       (nreverse spans))))
@@ -14966,6 +14967,11 @@ exercises the fenced-code isolation that precedes equation scanning."
 (defun dsh-bridge-test--latex-sources (text &optional styles)
   "Return the TeX sources of the equations found in TEXT."
   (mapcar (lambda (span) (nth 5 span))
+          (dsh-bridge-test--latex-spans text styles)))
+
+(defun dsh-bridge-test--latex-display-flags (text &optional styles)
+  "Return the display-math flags of the equations found in TEXT."
+  (mapcar (lambda (span) (nth 6 span))
           (dsh-bridge-test--latex-spans text styles)))
 
 (defun dsh-bridge-test--latex-segment-sources (text &optional styles)
@@ -15045,9 +15051,25 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should (equal (dsh-bridge-test--latex-sources "\\[x\n\ny\\]")
                  '("x\n\ny")))
   (should-not (dsh-bridge-test--latex-spans "\\[x\\] \\[y\\]"))
-  (should-not (dsh-bridge-test--latex-spans "$$$x$$$"))
-  (should-not (dsh-bridge-test--latex-spans "$$x$$ trailing"))
-  (should-not (dsh-bridge-test--latex-spans "$$x$$ $$y$$"))
+  (should-not (dsh-bridge-test--latex-spans "\\[\nx\n\\] trailing"))
+  ;; A triple-dollar run is not a display opener; it is inline math.
+  (should (equal (dsh-bridge-test--latex-sources "$$$x$$$") '("x")))
+  (should (equal (dsh-bridge-test--latex-display-flags "$$$x$$$") '(nil)))
+  ;; A dollar closer need not end its line: the first unescaped one
+  ;; closes the form, and any text after it stays literal.
+  (should (equal (dsh-bridge-test--latex-sources "$$x$$ trailing") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "$$x$$asdf") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "$$5 and $$10") '("5 and")))
+  (should (equal (dsh-bridge-test--latex-sources "$$\nx\n$$ trailing")
+                 '("x")))
+  ;; The second form is not at a line start, so it is inline math.
+  (should (equal (dsh-bridge-test--latex-sources "$$x$$ $$y$$")
+                 '("x" "y")))
+  (should (equal (dsh-bridge-test--latex-display-flags "$$x$$ $$y$$")
+                 '(t nil)))
+  ;; A dollar closer inside a single-line backtick span stays code.
+  (should (equal (dsh-bridge-test--latex-sources "$$\na `$$` b\n$$")
+                 '("a `$$` b")))
   (should-not (dsh-bridge-test--latex-spans "$$x"))
   ;; A whitespace-only display body is a span; a zero-length one is not.
   (should (equal (dsh-bridge-test--latex-sources "$$ $$") '("")))
@@ -15163,7 +15185,35 @@ indented body or closer belongs to the equation."
   (should (equal (dsh-bridge-test--latex-sources "$x\ny$" '(inline-dollar))
                  '("x\ny")))
   ;; A dollar adjacent to another dollar is a display form, not inline.
-  (should-not (dsh-bridge-test--latex-spans "$$x$$" '(inline-dollar))))
+  (should-not (dsh-bridge-test--latex-spans "$$x$$" '(inline-dollar)))
+  ;; Nor may a two-dollar run close a single-dollar opener.
+  (should-not (dsh-bridge-test--latex-spans "$x$$" '(inline-dollar))))
+
+(ert-deftest dsh-bridge-view-latex-inline-dollars ()
+  "A mid-line dollar run is inline math, as it is on the web.
+The web closes inline math at an equally long dollar run and reserves the
+line-start form for display math.  Multi-dollar inline math follows the
+`display-dollar' style; a single dollar still follows `inline-dollar'."
+  (should (equal (dsh-bridge-test--latex-sources "a $$x$$ b") '("x")))
+  (should (equal (dsh-bridge-test--latex-display-flags "a $$x$$ b") '(nil)))
+  (should (equal (dsh-bridge-test--latex-display-flags "$$x$$") '(t)))
+  (should (equal (dsh-bridge-test--latex-sources "a $$x\ny$$ b") '("x\ny")))
+  (should-not (dsh-bridge-test--latex-spans "a $$x\n\ny$$ b"))
+  ;; Equal-sized runs close; mixed runs stay literal.
+  (should (equal (dsh-bridge-test--latex-sources "a $$$x$$$ b") '("x")))
+  (should (equal (dsh-bridge-test--latex-sources "a $$$$x$$$$ b") '("x")))
+  (should-not (dsh-bridge-test--latex-spans "a $$x$$$ b"))
+  (should-not (dsh-bridge-test--latex-spans "a $$$x$$ b"))
+  ;; Escape parity holds.
+  (should-not (dsh-bridge-test--latex-spans "a \\$$x\\$$ b"))
+  ;; A line-start display form keeps precedence, even with trailing text.
+  (should (equal (dsh-bridge-test--latex-display-flags "$$x$$ trailing")
+                 '(t)))
+  ;; The multi-dollar inline form belongs to `display-dollar'.
+  (should-not (dsh-bridge-test--latex-spans "a $$x$$ b" '(inline-dollar)))
+  (should (equal (dsh-bridge-test--latex-sources
+                  "a $$x$$ b" '(inline-paren inline-dollar display-dollar))
+                 '("x"))))
 
 (ert-deftest dsh-bridge-view-latex-bare-environments-ignored ()
   "Bare display environments are not a supported delimiter.
@@ -15200,17 +15250,15 @@ DSH's web UI does not parse them, so the scanner leaves them literal."
                   "`foo``` \\(x\\)` \\(y\\)")
                  '("y"))))
 
-(ert-deftest dsh-bridge-view-latex-failed-display-preserves-inline ()
+(ert-deftest dsh-bridge-view-latex-failed-bracket-display-preserves-inline ()
+  "A bracket form with a mid-line closer stays literal; inline math survives.
+A dollar form instead closes at its first closer, so the same text renders."
   (should (equal (dsh-bridge-test--latex-sources
                   "\\[x\\] trailing \\(y\\)")
                  '("y")))
   (should (equal (dsh-bridge-test--latex-sources
                   "$$x$$ trailing \\(y\\)")
-                 '("y")))
-  ;; Recovering other inline math must not resurrect failed display dollars.
-  (dolist (text '("$$x$$ trailing" "$$5 and $$10" "$$x$$ $$y$$"))
-    (should-not (dsh-bridge-test--latex-spans
-                 text '(inline-paren display-dollar inline-dollar)))))
+                 '("x" "y"))))
 
 ;;; The settled-web fixture corpus from math-view-plan.md
 
@@ -15219,8 +15267,12 @@ DSH's web UI does not parse them, so the scanner leaves them literal."
                   "Inline \\(x\\) and mid \\[ y \\] bar.")
                  '("x")))
   (should-not (dsh-bridge-test--latex-spans "\\[ x \\] trailing"))
-  (should-not (dsh-bridge-test--latex-spans "$$$\\theta$$$"))
-  (should-not (dsh-bridge-test--latex-spans "$$5 and $$10"))
+  ;; The web reads triple dollars as inline math.
+  (should (equal (dsh-bridge-test--latex-sources "$$$\\theta$$$")
+                 '("\\theta")))
+  ;; The web reads this as inline math "5 and"; the bridge closes the
+  ;; display form at the second $$ and renders it as display instead.
+  (should (equal (dsh-bridge-test--latex-sources "$$5 and $$10") '("5 and")))
   (should (equal (dsh-bridge-test--latex-sources
                   "costs $5 and $10 total" '(inline-dollar))
                  '("5 and")))
@@ -15236,9 +15288,13 @@ DSH's web UI does not parse them, so the scanner leaves them literal."
   ;; The web parses whitespace-only math as a node; only a zero-length
   ;; body stays literal here.
   (should (equal (dsh-bridge-test--latex-sources "$$\n$$") '("")))
+  ;; A dollar form ignores what follows its closer, where the web falls
+  ;; back to inline math; the bridge renders it as display instead.
+  (should (equal (dsh-bridge-test--latex-sources "$$x$$ trailing") '("x")))
+  ;; The trailing form is inline math, not a second display block.
+  (should (equal (dsh-bridge-test--latex-sources "$$x$$ $$y$$")
+                 '("x" "y")))
   (should-not (dsh-bridge-test--latex-spans "\\(\\)"))
-  (should-not (dsh-bridge-test--latex-spans "$$x$$ trailing"))
-  (should-not (dsh-bridge-test--latex-spans "$$x$$ $$y$$"))
   (should-not (dsh-bridge-test--latex-spans "\\\\(x\\)"))
   ;; Container and table math is scanned, as on the web.
   (should (equal (dsh-bridge-test--latex-sources "> \\(x\\)") '("x")))

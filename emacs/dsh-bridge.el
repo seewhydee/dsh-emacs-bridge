@@ -159,18 +159,20 @@ If non-nil, equations are converted into rendered images."
 The value is a list of symbols representing delimiter types:
 
 - `inline-paren': \\(...\\)
-- `inline-dollar': $...$
+- `inline-dollar': $...$ (single dollars only)
 - `display-bracket': \\\\=[ ... \\\\=]
-- `display-dollar': $$...$$
+- `display-dollar': $$...$$ (display at a line start, inline elsewhere)
 
 The default omits `inline-dollar'.  If included, this matches unescaped
 $...$ pairs, so discussions of currency may be mistaken for math.
 
-The `display-*' forms must start at the beginning of a line, preceded by
-at most three spaces, and their closing delimiter must end a line (only
-whitespace may follow it).  A display equation's body may span lines.
-Bare display environments such as \\begin{equation}...\\end{equation}
-are not recognized; include one inside a display delimiter to render it."
+A display equation is rendered standalone on screen line, separated from
+preceding or following text.  A `display-bracket' equation must occupy a
+standalone line -- i.e., starting at the beginning of a line, preceded
+by at most three spaces, and followed only by optional whitespace at the
+end of a line.  If `display-dollar' equation occupies a standalone line,
+it is rendered similarly; otherwise, it is rendered as an inline
+equation."
   :type '(set (const :tag "Inline parentheses" inline-paren)
               (const :tag "Inline dollars" inline-dollar)
               (const :tag "Display brackets" display-bracket)
@@ -4548,6 +4550,26 @@ are not tracked."
             (setq close (point))))
         (goto-char (or close opener-end))))))
 
+(defun dsh-bridge--latex-search-unescaped-outside-code (marker limit)
+  "Return the first unescaped MARKER before LIMIT outside a backtick span.
+Like `dsh-bridge--latex-search-unescaped', but a single-line backtick span
+is skipped, so a marker inside one stays code.  Search starts at point and
+leaves point unchanged."
+  (save-excursion
+    (let (found done)
+      (while (and (not found) (not done))
+        (let ((tick (save-excursion
+                      (and (re-search-forward "`+" limit t)
+                           (match-beginning 0))))
+              (candidate (dsh-bridge--latex-search-unescaped marker limit)))
+          (if (and tick (or (null candidate) (< tick candidate)))
+              (progn
+                (goto-char tick)
+                (dsh-bridge--latex-skip-code-span limit))
+            (setq found candidate)
+            (unless candidate (setq done t)))))
+      found)))
+
 (defun dsh-bridge--latex-at-line-end-p (position end)
   "Return non-nil when only blanks separate POSITION from its line end.
 END bounds the check, so a line whose newline lies beyond END counts as
@@ -4557,37 +4579,37 @@ ended when only blanks remain before END."
     (skip-chars-forward " \t" end)
     (or (>= (point) end) (eolp))))
 
-(defun dsh-bridge--latex-single-dollar-p (position)
-  "Return non-nil when POSITION holds a lone, unescaped dollar sign.
-A dollar adjacent to another dollar is not a single-dollar delimiter;
-it belongs to a `$$' display form or remains literal."
-  (and (eq (char-after position) ?\$)
-       (not (dsh-bridge--latex-escaped-at-p position))
-       (not (eq (char-before position) ?\$))
-       (not (eq (char-after (1+ position)) ?\$))))
-
-(defun dsh-bridge--latex-display-delimited (beg content-start close end)
+(defun dsh-bridge--latex-display-delimited (beg content-start close end
+						require-line-end)
   "Match a display form delimited by CLOSE and opened at BEG.
 CONTENT-START is the first position after the opener, and END bounds the
-search.  The first unescaped closer must end its line.  Return
-(BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil."
+search.  When REQUIRE-LINE-END is non-nil the first unescaped closer must
+also end its line; otherwise it may be followed by anything, and a closer
+inside a single-line backtick span is skipped.  Return
+(BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) with DISPLAY non-nil, or
+nil."
   (let* ((close-length (length close))
          (limit (min end (+ beg dsh-bridge--latex-max-span)))
          (candidate (save-excursion
                       (goto-char content-start)
-                      (dsh-bridge--latex-search-unescaped close limit))))
+                      (if require-line-end
+                          (dsh-bridge--latex-search-unescaped close limit)
+                        (dsh-bridge--latex-search-unescaped-outside-code
+                         close limit)))))
     (and candidate
          ;; A whitespace-only body is a span; an empty one is not.
          (< content-start candidate)
-         (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end)
-	 (list beg content-start candidate (+ candidate close-length)))))
+         (or (not require-line-end)
+             (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end))
+	 (list beg content-start candidate (+ candidate close-length) t))))
 
 (defun dsh-bridge--latex-tag-display-equation (end)
   "Search for a display equation from point to END.
-If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END) specifying
-the start of the equation block (including opener), the start of the
-equation text, the end of the equation text, and the end of the equation
-block respectively.  Otherwise, return nil.  Point is left unchanged."
+If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY)
+specifying the start of the equation block (including opener), the start
+of the equation text, the end of the equation text, the end of the
+equation block, and the non-nil display flag respectively.  Otherwise,
+return nil.  Point is left unchanged."
   (save-excursion
     (let (indent found)
       (unless (bolp)
@@ -4606,11 +4628,11 @@ block respectively.  Otherwise, return nil.  Point is left unchanged."
 	       ;; A third dollar belongs to a literal run, not an opener.
 	       (not (eq (char-after (+ (point) 2)) ?\$)))
 	  (setq found (dsh-bridge--latex-display-delimited
-		       (point) (+ (point) 2) "$$" end)))
+		       (point) (+ (point) 2) "$$" end nil)))
          ((and (memq 'display-bracket dsh-bridge-view-latex-delimiters)
 	       (looking-at "\\\\\\["))
 	  (setq found (dsh-bridge--latex-display-delimited
-		       (point) (+ (point) 2) "\\]" end))))
+		       (point) (+ (point) 2) "\\]" end t))))
 	(unless found
 	  (forward-line 1)
 	  (setq indent (skip-chars-forward " "))))
@@ -4622,7 +4644,8 @@ block respectively.  Otherwise, return nil.  Point is left unchanged."
 CONTENT-START is the first position after the opener, and CLOSE-LENGTH is
 the length of the closing delimiter that follows CONTENT-END.  A span is
 valid when its body is non-empty (whitespace alone counts) and contains no
-blank line."
+blank line.  The return value is (BLOCK-BEG EQN-BEG EQN-END BLOCK-END
+DISPLAY) with a nil DISPLAY: inline math."
   (and content-end
        ;; A zero-length body is not a span; the companion cannot annotate it.
        (< content-start content-end)
@@ -4630,12 +4653,13 @@ blank line."
        (not (save-excursion
 	      (goto-char content-start)
 	      (re-search-forward "\n[ \t]*\n" content-end t)))
-       (list start content-start content-end (+ content-end close-length))))
+       (list start content-start content-end (+ content-end close-length)
+	     nil)))
 
 (defun dsh-bridge--latex-inline-paren (start end)
   "Match an inline \\(...\\) opened at START, searching before END.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil.  On failure, move
-point past the opening delimiter."
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY), or nil.  On
+failure, move point past the opening delimiter."
   (let* ((content-start (+ start 2))
          (limit (min end (+ start dsh-bridge--latex-max-span)))
          (found-end (save-excursion
@@ -4644,39 +4668,55 @@ point past the opening delimiter."
     (or (dsh-bridge--latex-inline-span start content-start found-end 2)
 	(progn (goto-char content-start) nil))))
 
-(defun dsh-bridge--latex-inline-dollar (start end)
-  "Match an inline $...$ opened at START, searching before END.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END), or nil.  On failure, move
-point past the opening delimiter."
-  (let* ((content-start (1+ start))
+(defun dsh-bridge--latex-search-dollar-run (run limit)
+  "Return the start of the first unescaped run of exactly RUN dollars.
+The run must start before LIMIT; return nil when there is none.  Search
+starts at point and leaves point unchanged."
+  (save-excursion
+    (let (found done)
+      (while (and (not found) (not done))
+        (if (not (re-search-forward "\\$+" limit t))
+            (setq done t)
+          (let ((start (match-beginning 0)))
+            (if (and (= (- (match-end 0) start) run)
+                     (not (dsh-bridge--latex-escaped-at-p start)))
+                (setq found start)
+              (goto-char (match-end 0))))))
+      found)))
+
+(defun dsh-bridge--latex-inline-dollars (start run end)
+  "Match inline dollar math opened at START by a run of RUN dollars.
+Search before END.  The closer is the first unescaped run of exactly RUN
+dollars, so a two-dollar opener matches $$...$$ and a three-dollar opener
+$$$...$$$, as on the web.  Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END
+DISPLAY), or nil.  On failure, move point past the opening run."
+  (let* ((content-start (+ start run))
          (limit (min end (+ start dsh-bridge--latex-max-span)))
-	 found-end)
-    (save-excursion
-      (goto-char content-start)
-      (while (and (not found-end) (search-forward "$" limit t))
-        (let ((position (1- (point))))
-          (when (dsh-bridge--latex-single-dollar-p position)
-            (setq found-end position)))))
-    (or (dsh-bridge--latex-inline-span start content-start found-end 1)
+         (found-end (save-excursion
+                      (goto-char content-start)
+                      (dsh-bridge--latex-search-dollar-run run limit))))
+    (or (dsh-bridge--latex-inline-span start content-start found-end run)
 	(progn (goto-char content-start) nil))))
 
 (defun dsh-bridge--latex-tag-inline-equation (end)
   "Search for the next inline equation from point to END.
-If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END) specifying
-the start of the equation's opening delimiter, the start of the equation
-text, the end of the equation text, and the end of the closing delimiter
-respectively.  Point is left unchanged, and the result is nil if no
-inline equation is found.
+If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY)
+specifying the start of the equation's opening delimiter, the start of
+the equation text, the end of the equation text, the end of the closing
+delimiter, and the nil display flag respectively.  Point is left
+unchanged, and the result is nil if no inline equation is found.
 
-Ignore any unpaired opener (e.g. a $ with no closing $), indented code
-line, or single-line backtick span."
+Ignore any unpaired opener (e.g. a dollar run with no equally long
+closer), indented code line, or single-line backtick span."
   (save-excursion
     (let* ((styles dsh-bridge-view-latex-delimiters)
            ;; Find the next construct to act on: a code span,
            ;; recognized opener, or indented-code line start.
            (search-re (concat "\\(?:`"
                               (if (memq 'inline-paren styles) "\\|\\\\(" "")
-                              (if (memq 'inline-dollar styles) "\\|\\$" "")
+                              (if (or (memq 'inline-dollar styles)
+                                      (memq 'display-dollar styles))
+                                  "\\|\\$+" "")
                               "\\)"
                               "\\|^    \\|^\t"))
            found)
@@ -4698,8 +4738,18 @@ line, or single-line backtick span."
               (goto-char (match-end 0)))
              ((eq (char-after beg) ?\\)
               (setq found (dsh-bridge--latex-inline-paren beg end)))
-             ((dsh-bridge--latex-single-dollar-p beg)
-              (setq found (dsh-bridge--latex-inline-dollar beg end)))
+             ;; A single dollar is the opt-in inline-dollar form; a
+             ;; longer run is the web's multi-dollar inline form.
+             ((eq (char-after beg) ?$)
+              (let ((run (- (match-end 0) beg)))
+                (cond
+                 ((and (= run 1) (memq 'inline-dollar styles))
+                  (setq found (dsh-bridge--latex-inline-dollars beg 1 end)))
+                 ((and (> run 1) (memq 'display-dollar styles))
+                  (setq found (dsh-bridge--latex-inline-dollars
+                               beg run end)))
+                 (t
+                  (goto-char (match-end 0))))))
              (t
               (goto-char (match-end 0)))))))
       found)))
@@ -4712,10 +4762,12 @@ assumed to be free of fenced code blocks.
 
 Locate equations by scanning for delimiters.  Indented code lines and
 single-line backtick spans are not scanned for openers.  Inline math may
-cross line endings but not blank lines; display math must start at a line
-start and end at a line end.  Math in blockquotes, lists, and table cells
-is scanned as ordinary text.  Unclosed and zero-length equations are
-ignored; a whitespace-only body is a span."
+cross line endings but not blank lines.  Display math must start at a line
+start, and a bracket closer must also end its line, while a dollar closer
+may be followed by text.  A dollar run elsewhere, including one starting
+with more than two dollars, is inline math.  Math in blockquotes, lists,
+and table cells is scanned as ordinary text.  Unclosed and zero-length
+equations are ignored; a whitespace-only body is a span."
   (and dsh-bridge-view-latex
        dsh-bridge-view-latex-delimiters
        (< (point) end)
@@ -5184,7 +5236,8 @@ compose a reply (prompt) for the session, etc.
 (declare-function dsh-bridge-extras-inspect-item "dsh-bridge-extras")
 (declare-function dsh-bridge-extras-session "dsh-bridge-extras")
 (declare-function dsh-bridge-extras-latex-annotate
-                  "dsh-bridge-extras" (block-beg eqn-beg eqn-end block-end))
+                  "dsh-bridge-extras"
+                  (block-beg eqn-beg eqn-end block-end display))
 (declare-function dsh-bridge-extras-latex-reap
                   "dsh-bridge-extras" (buffer))
 

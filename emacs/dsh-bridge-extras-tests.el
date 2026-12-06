@@ -1094,7 +1094,7 @@ span."
                  (lambda (&rest _) (error "boom"))))
         (should-error
          (dsh-bridge-extras-latex-annotate
-          2 3 4 5)))
+          2 3 4 5 nil)))
       (should-not (overlays-in (point-min) (point-max)))
       (should-not (text-properties-at 3))
       (should (= (hash-table-count dsh-bridge-extras--latex-registry)
@@ -1106,14 +1106,14 @@ span."
     (insert "abcdefgh")
     (should-error
      (dsh-bridge-extras-latex-annotate
-      2 4 3 5)
+      2 4 3 5 nil)
      :type 'dsh-bridge-extras-latex-error)
     (should (equal (buffer-string) "abcdefgh"))
     (should-not (text-properties-at 2))
     (should-not (overlays-at 2))
     ;; An out-of-range end is rejected before anything is created.
     (should-error
-     (dsh-bridge-extras-latex-annotate 2 2 100 100)
+     (dsh-bridge-extras-latex-annotate 2 2 100 100 nil)
      :type 'dsh-bridge-extras-latex-error)
     (should-not (overlays-in (point-min) (point-max)))))
 

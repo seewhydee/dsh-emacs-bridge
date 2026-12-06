@@ -938,15 +938,15 @@ Each value is a plist with :image, :bytes, and :serial.")
   :doc "Keymap on a DSH-View LaTeX span overlay."
   "C-c C-w" #'dsh-bridge-extras-latex-copy-source)
 
-(defconst dsh-bridge-extras--latex-inline-openers '("$" "\\(")
-  "Span openers whose source is inline, as opposed to display, math.")
-
-(defun dsh-bridge-extras-latex-annotate (block-beg eqn-beg eqn-end block-end)
+(defun dsh-bridge-extras-latex-annotate (block-beg eqn-beg eqn-end block-end
+						  display)
   "Tag the LaTeX span between BLOCK-BEG and BLOCK-END.
 BLOCK-BEG through BLOCK-END covers the equation and its delimiters; that
 is the text the overlay covers and the copy-source command yields.
 EQN-BEG and EQN-END delimit the TeX source inside it, excluding the
-delimiters.
+delimiters.  DISPLAY non-nil means display math, which selects the
+renderer's display layout and centers the image vertically; nil means
+inline math.
 
 The span gets a `dsh-bridge-latex' property and an overlay with
 `help-echo', `mouse-face', and the copy-source keymap.  Renderable spans
@@ -970,9 +970,6 @@ property and overlay already added."
   (let* ((source (buffer-substring-no-properties block-beg block-end))
          (tex (string-trim
                (buffer-substring-no-properties eqn-beg eqn-end)))
-         (display (not (member (buffer-substring-no-properties
-                                block-beg eqn-beg)
-                               dsh-bridge-extras--latex-inline-openers)))
 	 ;; Regexp matching a TeX \\tag control sequence in an
 	 ;; equation source.
 	 (tag-re "\\\\tag\\(?:\\'\\|[^[:alpha:]]\\)")
