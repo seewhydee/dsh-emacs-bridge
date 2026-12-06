@@ -15055,21 +15055,28 @@ exercises the fenced-code isolation that precedes equation scanning."
   ;; A triple-dollar run is not a display opener; it is inline math.
   (should (equal (dsh-bridge-test--latex-sources "$$$x$$$") '("x")))
   (should (equal (dsh-bridge-test--latex-display-flags "$$$x$$$") '(nil)))
-  ;; A dollar closer need not end its line: the first unescaped one
-  ;; closes the form, and any text after it stays literal.
+  ;; A dollar form whose closer does not end its line is inline math.
   (should (equal (dsh-bridge-test--latex-sources "$$x$$ trailing") '("x")))
+  (should (equal (dsh-bridge-test--latex-display-flags "$$x$$ trailing")
+                 '(nil)))
   (should (equal (dsh-bridge-test--latex-sources "$$x$$asdf") '("x")))
   (should (equal (dsh-bridge-test--latex-sources "$$5 and $$10") '("5 and")))
   (should (equal (dsh-bridge-test--latex-sources "$$\nx\n$$ trailing")
                  '("x")))
-  ;; The second form is not at a line start, so it is inline math.
+  ;; Neither form stands alone, so both are inline math.
   (should (equal (dsh-bridge-test--latex-sources "$$x$$ $$y$$")
                  '("x" "y")))
   (should (equal (dsh-bridge-test--latex-display-flags "$$x$$ $$y$$")
-                 '(t nil)))
-  ;; A dollar closer inside a single-line backtick span stays code.
+                 '(nil nil)))
+  ;; The body is TeX: a dollar pair inside a code span still closes the
+  ;; form, and the truncated form is inline because the closer has text
+  ;; after it.
   (should (equal (dsh-bridge-test--latex-sources "$$\na `$$` b\n$$")
-                 '("a `$$` b")))
+                 '("a `")))
+  (should (equal (dsh-bridge-test--latex-display-flags
+                  "$$\na `$$` b\n$$")
+                 '(nil)))
+  (should (equal (dsh-bridge-test--latex-sources "$$a $$ b$$") '("a")))
   (should-not (dsh-bridge-test--latex-spans "$$x"))
   ;; A whitespace-only display body is a span; a zero-length one is not.
   (should (equal (dsh-bridge-test--latex-sources "$$ $$") '("")))
@@ -15077,6 +15084,7 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should (equal (dsh-bridge-test--latex-sources "\\[\n\\]") '("")))
   ;; An opener may end its line; the body continues on later lines.
   (should (equal (dsh-bridge-test--latex-sources "$$\nx\n$$") '("x")))
+  (should (equal (dsh-bridge-test--latex-display-flags "$$\nx\n$$") '(t)))
   (should (equal (dsh-bridge-test--latex-sources "\\[\nx\n\\]") '("x")))
   (should-not (dsh-bridge-test--latex-spans "$$$$"))
   (should (equal (dsh-bridge-test--latex-sources "$$100\\$$$")
@@ -15206,9 +15214,9 @@ line-start form for display math.  Multi-dollar inline math follows the
   (should-not (dsh-bridge-test--latex-spans "a $$$x$$ b"))
   ;; Escape parity holds.
   (should-not (dsh-bridge-test--latex-spans "a \\$$x\\$$ b"))
-  ;; A line-start display form keeps precedence, even with trailing text.
+  ;; A line-start dollar form with trailing text does not stand alone.
   (should (equal (dsh-bridge-test--latex-display-flags "$$x$$ trailing")
-                 '(t)))
+                 '(nil)))
   ;; The multi-dollar inline form belongs to `display-dollar'.
   (should-not (dsh-bridge-test--latex-spans "a $$x$$ b" '(inline-dollar)))
   (should (equal (dsh-bridge-test--latex-sources

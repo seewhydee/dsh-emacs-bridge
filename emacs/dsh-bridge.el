@@ -171,8 +171,7 @@ preceding or following text.  A `display-bracket' equation must occupy a
 standalone line -- i.e., starting at the beginning of a line, preceded
 by at most three spaces, and followed only by optional whitespace at the
 end of a line.  If `display-dollar' equation occupies a standalone line,
-it is rendered similarly; otherwise, it is rendered as an inline
-equation."
+it is rendered similarly; otherwise, it is rendered inline."
   :type '(set (const :tag "Inline parentheses" inline-paren)
               (const :tag "Inline dollars" inline-dollar)
               (const :tag "Display brackets" display-bracket)
@@ -4550,26 +4549,6 @@ are not tracked."
             (setq close (point))))
         (goto-char (or close opener-end))))))
 
-(defun dsh-bridge--latex-search-unescaped-outside-code (marker limit)
-  "Return the first unescaped MARKER before LIMIT outside a backtick span.
-Like `dsh-bridge--latex-search-unescaped', but a single-line backtick span
-is skipped, so a marker inside one stays code.  Search starts at point and
-leaves point unchanged."
-  (save-excursion
-    (let (found done)
-      (while (and (not found) (not done))
-        (let ((tick (save-excursion
-                      (and (re-search-forward "`+" limit t)
-                           (match-beginning 0))))
-              (candidate (dsh-bridge--latex-search-unescaped marker limit)))
-          (if (and tick (or (null candidate) (< tick candidate)))
-              (progn
-                (goto-char tick)
-                (dsh-bridge--latex-skip-code-span limit))
-            (setq found candidate)
-            (unless candidate (setq done t)))))
-      found)))
-
 (defun dsh-bridge--latex-at-line-end-p (position end)
   "Return non-nil when only blanks separate POSITION from its line end.
 END bounds the check, so a line whose newline lies beyond END counts as
@@ -4581,35 +4560,44 @@ ended when only blanks remain before END."
 
 (defun dsh-bridge--latex-display-delimited (beg content-start close end
 						require-line-end)
-  "Match a display form delimited by CLOSE and opened at BEG.
+  "Match a display-type equation delimited by CLOSE and opened at BEG.
 CONTENT-START is the first position after the opener, and END bounds the
-search.  When REQUIRE-LINE-END is non-nil the first unescaped closer must
-also end its line; otherwise it may be followed by anything, and a closer
-inside a single-line backtick span is skipped.  Return
-(BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) with DISPLAY non-nil, or
-nil."
+search.  The first unescaped closer ends the form.
+
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) if a valid
+display-type equation was found, or nil otherwise.  DISPLAY, if non-nil,
+means the equation ended on its own line (i.e., there is nothing, or
+only whitespace, from the closer to the line end).  If REQUIRE-LINE-END
+is non-nil, reject the equation if it does not end on its own line."
   (let* ((close-length (length close))
          (limit (min end (+ beg dsh-bridge--latex-max-span)))
-         (candidate (save-excursion
-                      (goto-char content-start)
-                      (if require-line-end
-                          (dsh-bridge--latex-search-unescaped close limit)
-                        (dsh-bridge--latex-search-unescaped-outside-code
-                         close limit)))))
-    (and candidate
-         ;; A whitespace-only body is a span; an empty one is not.
-         (< content-start candidate)
-         (or (not require-line-end)
-             (dsh-bridge--latex-at-line-end-p (+ candidate close-length) end))
-	 (list beg content-start candidate (+ candidate close-length) t))))
+	 candidate)
+    (save-excursion
+      (goto-char content-start)
+      (setq candidate (dsh-bridge--latex-search-unescaped close limit)))
+    ;; Span must be non-empty (whitespace-only is fine).
+    (when (and candidate (< content-start candidate))
+      (let* ((block-end (+ candidate close-length))
+	     (line-end (dsh-bridge--latex-at-line-end-p block-end end)))
+	(when (or line-end (not require-line-end))
+	  (list beg content-start candidate block-end line-end))))))
 
 (defun dsh-bridge--latex-tag-display-equation (end)
-  "Search for a display equation from point to END.
+  "Search for the next display equation from point to END.
+
 If found, return a list (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY)
 specifying the start of the equation block (including opener), the start
 of the equation text, the end of the equation text, the end of the
-equation block, and the non-nil display flag respectively.  Otherwise,
-return nil.  Point is left unchanged."
+equation block, and the display flag respectively.  The display equation
+must start on its own line.
+
+DISPLAY is non-nil if the display equation ends on its own line, without
+trailing non-whitespace characters.  If it is nil, that means the
+display equation, despite starting on its own line, is followed by
+trailing non-whitespace characters.  This is the case for $$...$$
+equations that need to fall back on inline rendering.
+
+If no display equation is found, return nil.  Point is left unchanged."
   (save-excursion
     (let (indent found)
       (unless (bolp)
