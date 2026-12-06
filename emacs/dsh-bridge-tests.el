@@ -15223,6 +15223,33 @@ line-start form for display math.  Multi-dollar inline math follows the
                   "a $$x$$ b" '(inline-paren inline-dollar display-dollar))
                  '("x"))))
 
+(ert-deftest dsh-bridge-view-latex-inline-yields-to-display ()
+  "Inline math is scanned only between display equations.
+A display equation that closes divides the region, so an inline span
+cannot pair across it, while a line that merely looks like a display
+opener -- one that never closes -- leaves the enclosing span intact."
+  ;; A single-dollar opener before the display equation has no closer in
+  ;; its gap, so the display equation renders and the dollars stay
+  ;; literal.
+  (should (equal (dsh-bridge-test--latex-sources
+                  "$a\n$$b$$\nc$" '(inline-dollar display-dollar))
+                 '("b")))
+  (should (equal (dsh-bridge-test--latex-display-flags
+                  "$a\n$$b$$\nc$" '(inline-dollar display-dollar))
+                 '(t)))
+  ;; The same holds for a parenthesized opener.
+  (should (equal (dsh-bridge-test--latex-sources "\\(a\n$$b$$\nc\\)")
+                 '("b")))
+  (should (equal (dsh-bridge-test--latex-display-flags "\\(a\n$$b$$\nc\\)")
+                 '(t)))
+  ;; A display-looking line that never closes makes no gap, so the
+  ;; enclosing inline equation still renders, as it does on the web.
+  (should (equal (dsh-bridge-test--latex-sources "\\(a\n  \\[y\n\\)")
+                 '("a\n  \\[y")))
+  ;; An inline closer may itself start a line: it is a display equation
+  ;; only if another closer follows.
+  (should (equal (dsh-bridge-test--latex-sources "x $$a\n  $$ b") '("a"))))
+
 (ert-deftest dsh-bridge-view-latex-bare-environments-ignored ()
   "Bare display environments are not a supported delimiter.
 DSH's web UI does not parse them, so the scanner leaves them literal."
