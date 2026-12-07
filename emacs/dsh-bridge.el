@@ -4489,7 +4489,7 @@ The await segment appears while a question or approval is pending."
 ;; We scan for equations in DSH-View reply segments, to be replaced
 ;; with rendered images.  A cheap check for any supported delimiter,
 ;; using `dsh-bridge--latex-delimiter-re', gates a more careful scan.
-;; That scan first locates display-type equations (line-anchored block
+;; That scan first locates display equations (line-anchored block
 ;; constructs), then looks for inline equations in the gaps between
 ;; them.  It skips indented code lines and code spans, while fenced
 ;; code is excluded by `dsh-bridge--view-insert-segment' beforehand.
@@ -4512,25 +4512,22 @@ immediately precede it."
     (goto-char position)
     (= (mod (skip-chars-backward "\\\\") 2) 1)))
 
-(defun dsh-bridge--latex-search-unescaped (marker limit)
-  "Return the start of the first unescaped MARKER starting before LIMIT.
-LIMIT bounds where a match may start; the rest of the match may extend
-past it, as a delimiter's whole text is part of the span.  Return nil
-when there is none.  Search starts at point and leaves point unchanged.
-MARKER is matched literally."
+(defun dsh-bridge--latex-search-unescaped (marker pos limit)
+  "Starting from POS, find the first unescaped MARKER before LIMIT.
+Return the starting position of that marker, or nil if none is found.
+In either case, leave point unchanged.
+
+MARKER is matched literally.  LIMIT bounds where a match may start (the
+rest of the match may extend past it)."
   (save-excursion
+    (goto-char pos)
     (let ((bound (min (point-max) (+ limit (1- (length marker)))))
-          (done nil)
-          found)
-      (while (and (not found) (not done) (search-forward marker bound t))
-        (let ((position (match-beginning 0)))
-          (cond
-           ((>= position limit)
-            (setq done t))
-           ((dsh-bridge--latex-escaped-at-p position)
-            (goto-char (1+ position)))
-           (t
-            (setq found position)))))
+          position found)
+      (while (and (not found) (search-forward marker bound t))
+        (setq position (match-beginning 0))
+	(if (dsh-bridge--latex-escaped-at-p position)
+	    (goto-char (1+ position))
+	  (setq found position)))
       found)))
 
 (defun dsh-bridge--latex-skip-code-span (end)
@@ -4560,12 +4557,11 @@ ended when only blanks remain before END."
 
 (defun dsh-bridge--latex-display-opener-p (position)
   "Whether a display equation opens at POSITION.
-This holds if POSITION is either at the start of a line or separated
-from the start of the line by up to three spaces (which do not count as
-part of the opener), followed by an opener.  The latter, which
-constitutes match string 1, must be either a \\[ string, or two dollar
-characters (not followed by a third dollar), depending on which
-opener(s) are enabled in `dsh-bridge-view-latex-delimiters'."
+This holds if POSITION is at the start of a line, or separated from the
+start of the line by up to three spaces (which do not count as part of
+the opener), followed by an opener.  The opener constitutes match string
+1, and must be either \"\\\\=[\" or \"$$\" (with no third \"$\"),
+depending on `dsh-bridge-view-latex-delimiters'."
   (let* ((styles dsh-bridge-view-latex-delimiters)
 	 (bracket (memq 'display-bracket styles))
 	 (dollar (memq 'display-dollar styles)))
@@ -4578,44 +4574,21 @@ opener(s) are enabled in `dsh-bridge-view-latex-delimiters'."
                (= (match-beginning 1) position)
 	       (if (eq (char-after position) ?\\) bracket dollar)))))))
 
-(defun dsh-bridge--latex-display-delimited (beg content-start close end
-						require-line-end)
-  "Match a display-type equation delimited by CLOSE and opened at BEG.
-CONTENT-START is the first position after the opener, and END bounds the
-search.  The first unescaped closer ends the form.
-
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) if a valid
-display-type equation was found, or nil otherwise.  DISPLAY, if non-nil,
-means the equation ended on its own line (i.e., there is nothing, or
-only whitespace, from the closer to the line end).  If REQUIRE-LINE-END
-is non-nil, reject the equation if it does not end on its own line."
-  (let* ((close-length (length close))
-         (limit (min end (+ beg dsh-bridge--latex-max-span)))
-	 candidate)
-    (save-excursion
-      (goto-char content-start)
-      (setq candidate (dsh-bridge--latex-search-unescaped close limit)))
-    ;; Span must be non-empty (whitespace-only is fine).
-    (when (and candidate (< content-start candidate))
-      (let* ((block-end (+ candidate close-length))
-	     (line-end (dsh-bridge--latex-at-line-end-p block-end end)))
-	(when (or line-end (not require-line-end))
-	  (list beg content-start candidate block-end line-end))))))
-
 (defun dsh-bridge--latex-next-display (from end)
-  "Search FROM to END for the next display-type equation.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) as produced by
-`dsh-bridge--latex-display-delimited', or nil when there is none.
-In either case, leave point unchanged.
+  "Search FROM to END for the next display equation.
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) if a valid display
+equation was found, or nil otherwise.  DISPLAY, if non-nil, means the
+equation ended on its own line (i.e., there is nothing, or only
+whitespace, from the closer to the line end).  In either case, leave
+point unchanged.
 
-A display equation must either start at the beginning of a line, or
-separated from it by at most three space characters; any opening
-delimiter not meeting this condition is skipped.  A bracket-style
-display equation must terminate on a standalone line, with nothing else
-except spaces or tabs between it and the end of the line.  However, a
-dollar-style equation may be followed by text, in which case it is
-rendered like an inline equation.  Any equation that is unclosed, or has
-zero length, is ignored."
+A display equation must start at the beginning of a line, or separated
+from it by at most three space characters; any opening delimiter not
+meeting this condition is skipped.  A bracket-style equation must end on
+a standalone line, with nothing else but spaces or tabs up to the end of
+the line.  A dollar-style equation, however, may be followed by text, in
+which case it is rendered like an inline equation.  Any equation that is
+unclosed, or has zero length, is ignored."
   (save-excursion
     (goto-char from)
     (unless (bolp)
@@ -4623,12 +4596,21 @@ zero length, is ignored."
     (let (found)
       (while (and (not found) (< (point) end))
         (skip-chars-forward " ")
-        (when (and (< (point) end) (dsh-bridge--latex-display-opener-p (point)))
-          (let ((bracket (eq (char-after) ?\\)))
-            (setq found (dsh-bridge--latex-display-delimited
-                         (point) (+ (point) 2)
-                         (if bracket "\\]" "$$")
-                         end bracket))))
+        (when (and (< (point) end)
+		   (dsh-bridge--latex-display-opener-p (point)))
+          (let* ((bracket (eq (char-after) ?\\))
+		 (beg (point))
+		 (content-start (+ (point) 2))
+		 (close (if bracket "\\]" "$$"))
+		 (limit (min end (+ beg dsh-bridge--latex-max-span)))
+		 (candidate (dsh-bridge--latex-search-unescaped
+			     close content-start limit)))
+	    ;; Span must be non-empty (whitespace-only is fine).
+	    (when (and candidate (< content-start candidate))
+	      (let* ((block-end (+ candidate (length close)))
+		     (line-end (dsh-bridge--latex-at-line-end-p block-end end)))
+		(when (or line-end (not bracket))
+		  (setq found (list beg content-start candidate block-end line-end)))))))
         (unless found
           (forward-line 1)))
       found)))
@@ -4657,9 +4639,8 @@ Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY), or nil.  On
 failure, move point past the opening delimiter."
   (let* ((content-start (+ start 2))
          (limit (min end (+ start dsh-bridge--latex-max-span)))
-         (found-end (save-excursion
-                      (goto-char content-start)
-                      (dsh-bridge--latex-search-unescaped "\\)" limit))))
+         (found-end (dsh-bridge--latex-search-unescaped
+		     "\\)" content-start limit)))
     (or (dsh-bridge--latex-inline-span start content-start found-end 2)
 	(progn (goto-char content-start) nil))))
 
@@ -4697,7 +4678,7 @@ DISPLAY), or nil.  On failure, move point past the opening run."
   "Search FROM to LIMIT for the next inline equation.
 Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) with a nil DISPLAY,
 or nil when there is none.  Both the opener and its closer lie before
-LIMIT, so an inline equation never crosses a display-type one.
+LIMIT, so an inline equation never crosses a display equation.
 
 Inline equations may cross line endings but not blank lines.  Indented
 code lines and code spans are not scanned for openers.  Any equation
