@@ -15116,15 +15116,26 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should (equal (dsh-bridge-test--latex-segment-sources
                   "```\nno math\n```\n\\(x\\)")
                  '("x")))
-  ;; Indented code and single-line backtick spans are skipped in the
+  ;; Indented code and backtick code spans are skipped in the
   ;; fence-free region as well.
   (dolist (text '("    \\(x\\)" "\t\\(x\\)" "`\\(x\\)`" "`` \\(x\\) ``"))
     (should-not (dsh-bridge-test--latex-spans text)))
   ;; An unclosed backtick run is literal; math after it is scanned.
   (should (equal (dsh-bridge-test--latex-sources "`\\(x\\)") '("x")))
-  ;; Multi-line backtick spans are not tracked (an accepted false positive).
+  ;; A code span is matched through the scan region, across line ends
+  ;; and blank lines: a stray backtick can hide later math, but that is
+  ;; the safe failure.
   (should (equal (dsh-bridge-test--latex-sources "`a\n\\(x\\)\nb` \\(y\\)")
-                 '("x" "y"))))
+                 '("y")))
+  (should-not (dsh-bridge-test--latex-sources "`a\n\n\\(x\\)\n\nb`"))
+  ;; An escaped backtick is literal and does not open a code span.
+  (should (equal (dsh-bridge-test--latex-sources "\\`$x$`" '(inline-dollar))
+                 '("x")))
+  ;; Display forms are located before code spans are consulted, so a
+  ;; line-anchored display form inside a multi-line span is still found
+  ;; (an accepted false positive).
+  (should (equal (dsh-bridge-test--latex-sources "`a\n$$x$$\nb`")
+                 '("x"))))
 
 (ert-deftest dsh-bridge-view-latex-indented-body ()
   "Indentation inside an open equation is not treated as code.
@@ -15158,9 +15169,14 @@ indented body or closer belongs to the equation."
                   "| a | b |\n| --- | --- |\n| $x$ | y |"
                   '(inline-dollar))
                  '("x")))
-  ;; A blockquoted fence is not recognized, so its math is scanned.
+  ;; The fence isolator does not recognize blockquoted fences.  A
+  ;; blockquoted backtick fence still pairs as a code span, hiding its
+  ;; math (as on the web); a tilde fence does not pair, so its math is
+  ;; scanned.
+  (should-not (dsh-bridge-test--latex-segment-sources
+               "> ```\n> \\(x\\)\n> ```"))
   (should (equal (dsh-bridge-test--latex-segment-sources
-                  "> ```\n> \\(x\\)\n> ```")
+                  "> ~~~\n> \\(x\\)\n> ~~~")
                  '("x"))))
 
 (ert-deftest dsh-bridge-view-latex-inline-dollar ()

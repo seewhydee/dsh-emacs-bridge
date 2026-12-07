@@ -4534,17 +4534,17 @@ MARKER is matched literally."
       found)))
 
 (defun dsh-bridge--latex-skip-code-span (end)
-  "Move point past the single-line backtick span starting at point.
-Point must be at the start of a backtick run.  A span closes at a later
-run of exactly the same length, before END and the current line's end.
-If no closer is found, move point past the opening run.  Multi-line spans
-are not tracked."
-  (let* ((limit (min end (line-end-position)))
-	 (run (skip-chars-forward "`" limit)))
+  "Skip past the Markdown code span starting at point.
+Point must be at the start of a run of backtick characters.  The code
+span is closed by a later run of exactly the same length, before END
+(it is allowed to cross line endings).  If no closer is found, just move
+point past the opening run."
+  (let ((run (skip-chars-forward "`" end)))
     (when (> run 0)
       (let ((opener-end (point))
             close)
-        (while (and (not close) (re-search-forward "`+" limit t))
+        (while (and (not close) (re-search-forward "`+" end t))
+          ;; No escape-check: backslash is literal in a code span.
           (when (= (- (point) (match-beginning 0)) run)
             (setq close (point))))
         (goto-char (or close opener-end))))))
@@ -4700,8 +4700,8 @@ or nil when there is none.  Both the opener and its closer lie before
 LIMIT, so an inline equation never crosses a display-type one.
 
 Inline equations may cross line endings but not blank lines.  Indented
-code lines and single-line backtick spans are not scanned for openers.
-Any equation that is unclosed, or has zero length, is ignored."
+code lines and code spans are not scanned for openers.  Any equation
+that is unclosed, or has zero length, is ignored."
   (save-excursion
     (goto-char from)
     (let* ((styles dsh-bridge-view-latex-delimiters)
@@ -4724,13 +4724,15 @@ Any equation that is unclosed, or has zero length, is ignored."
              ((memq (char-after beg) '(?\s ?\t))
               (goto-char beg)
               (forward-line 1))
-             ;; Bypass a single-line backtick span.
+             ;; An escaped delimiter is literal; resume after it.  This
+             ;; check must precede the code-span branch, or an escaped
+             ;; backtick could swallow the rest of the region.
+             ((dsh-bridge--latex-escaped-at-p beg)
+              (goto-char (match-end 0)))
+             ;; Bypass a backtick code span.
              ((eq (char-after beg) ?`)
               (goto-char beg)
               (dsh-bridge--latex-skip-code-span limit))
-             ;; An escaped delimiter is literal; resume after it.
-             ((dsh-bridge--latex-escaped-at-p beg)
-              (goto-char (match-end 0)))
              ((eq (char-after beg) ?\\)
               (setq found (dsh-bridge--latex-inline-paren beg limit)))
              ((eq (char-after beg) ?$)
