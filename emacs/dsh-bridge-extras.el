@@ -951,6 +951,8 @@ inline math.
 The span gets a `dsh-bridge-latex' property and an overlay with
 `help-echo', `mouse-face', and the copy-source keymap.  Renderable spans
 are queued for the host renderer; the buffer text is not changed.
+Rendering is best effort, so a failure to queue or attach an image
+leaves the tagged source visible.
 
 On failure, signal `dsh-bridge-extras-latex-error' after removing any
 property and overlay already added."
@@ -1001,10 +1003,12 @@ property and overlay already added."
           (when renderable
             (puthash id (cons overlay plist)
                      dsh-bridge-extras--latex-registry)
-            ;; Do not request work the display cannot show; the span
-            ;; keeps its source and tooltip.
-            (when (dsh-bridge-extras--latex-display-supported-p)
-              (dsh-bridge-extras--latex-enqueue tex display id)))
+            ;; Rendering is optional: a failure to schedule it must
+            ;; leave the tagged source in place, not roll the
+            ;; annotation back.
+            (ignore-errors
+              (when (dsh-bridge-extras--latex-display-supported-p)
+                (dsh-bridge-extras--latex-enqueue tex display id))))
           (dsh-bridge-extras--latex-apply-cached id)
           t)
       (error

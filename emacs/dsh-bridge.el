@@ -4714,22 +4714,13 @@ that is unclosed, or has zero length, is ignored."
               (goto-char (match-end 0)))))))
       found)))
 
-(defun dsh-bridge--latex-annotate (equation)
-  "Annotate EQUATION with the lazily loaded companion library.
-Return non-nil when the annotation was performed, nil when
-`dsh-bridge-extras' is unavailable, so the caller can stop scanning and
-leave the source text unchanged."
-  (and (ignore-errors (require 'dsh-bridge-extras nil t))
-       (progn
-         (ignore-errors
-           (apply 'dsh-bridge-extras-latex-annotate equation))
-         t)))
-
 (defun dsh-bridge--latex-tag-equations (end)
   "Search for LaTeX equations from point to END, and process them.
 If an equation is found, call `dsh-bridge-extras-latex-annotate' in the
-`dsh-bridge-extras' library to annotate it.  The caller should ensure
-that the search region is free of fenced code blocks.
+`dsh-bridge-extras' library to annotate it.  An absent companion leaves
+the source untagged; an error signaled while loading a broken one
+propagates.  The caller should ensure that the search region is free of
+fenced code blocks.
 
 The search proceeds by using `dsh-bridge--latex-next-display' to find
 display equations, then `dsh-bridge--latex-next-inline' to find inline
@@ -4747,19 +4738,29 @@ replicates the behavior of the DSH web UI."
          (let ((pos (point))
                (enabled t)
                span display)
+           ;; The code below loads the `dsh-bridge-extras' library
+           ;; when needed.  If it is not installed, stop processing
+           ;; but don't signal an error.  Do not swallow a load or
+           ;; annotation error: those indicate a broken companion or
+           ;; a bug, and the companion handles its own best-effort
+           ;; rendering fallback.
            (while (and enabled (< pos end))
              (setq display (dsh-bridge--latex-next-display pos end))
              (let ((gap-end (if display (nth 0 display) end)))
                (while (and enabled
                            (setq span (dsh-bridge--latex-next-inline
                                        pos gap-end)))
-                 (setq enabled (dsh-bridge--latex-annotate span)
-                       pos (nth 3 span))))
+                 (if (require 'dsh-bridge-extras nil t)
+                     (apply 'dsh-bridge-extras-latex-annotate span)
+                   (setq enabled nil))
+                 (setq pos (nth 3 span))))
              (cond
               ((not enabled))
               (display
-               (setq enabled (dsh-bridge--latex-annotate display)
-                     pos (nth 3 display)))
+               (if (require 'dsh-bridge-extras nil t)
+                   (apply 'dsh-bridge-extras-latex-annotate display)
+                 (setq enabled nil))
+               (setq pos (nth 3 display)))
               (t
                (setq pos end))))))))
 

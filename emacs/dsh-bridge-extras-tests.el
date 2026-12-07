@@ -1124,14 +1124,30 @@ span."
                (lambda (&rest _) nil)))
       (dsh-bridge-extras-tests--latex-fill "\\(x\\)"))
     (should (equal (buffer-string) "\\(x\\)\n\n"))
-    (should-not (dsh-bridge-extras-tests--latex-spans)))
-  ;; A load error is caught the same way.
+    (should-not (dsh-bridge-extras-tests--latex-spans))))
+
+(ert-deftest dsh-bridge-extras-latex-load-error-propagates ()
+  "A companion that fails to load signals; only absence is tolerated."
+  (let ((real-require (symbol-function 'require)))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'require)
+                 (lambda (feature &optional file noerror)
+                   (if (eq feature 'dsh-bridge-extras)
+                       (error "dsh-bridge-extras failed to load")
+                     (funcall real-require feature file noerror)))))
+        (should-error (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
+                      :type 'error)))))
+
+(ert-deftest dsh-bridge-extras-latex-render-failure-keeps-source ()
+  "A failure to queue a render leaves the span tagged as source."
   (with-temp-buffer
-    (cl-letf (((symbol-function 'require)
-               (lambda (&rest _)
-                 (signal 'file-missing '("dsh-bridge-extras")))))
+    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-enqueue)
+               (lambda (&rest _) (error "enqueue boom"))))
       (dsh-bridge-extras-tests--latex-fill "\\(x\\)"))
-    (should (equal (buffer-string) "\\(x\\)\n\n"))))
+    (should (equal (buffer-string) "\\(x\\)\n\n"))
+    (let ((span (car (dsh-bridge-extras-tests--latex-spans))))
+      (should span)
+      (should (equal (plist-get (nth 3 span) :tex) "x")))))
 
 (ert-deftest dsh-bridge-extras-latex-disabled-keeps-source ()
   "With the option off, no span is tagged."

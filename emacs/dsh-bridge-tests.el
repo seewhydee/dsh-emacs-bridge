@@ -14992,6 +14992,23 @@ exercises the fenced-code isolation that precedes equation scanning."
   ;; Unknown symbols are ignored.
   (should-not (dsh-bridge-test--latex-spans "\\(x\\)" '(unknown-style))))
 
+(ert-deftest dsh-bridge-view-latex-annotator-error-propagates ()
+  "An unexpected annotation error surfaces instead of being hidden."
+  (with-temp-buffer
+    (insert "\\(x\\) and \\(y\\)")
+    (goto-char (point-min))
+    (let ((dsh-bridge-view-latex t)
+          (dsh-bridge-view-latex-delimiters dsh-bridge-test--latex-styles))
+      (cl-letf (((symbol-function 'require)
+                 (lambda (feature &optional _file _noerror)
+                   (and (eq feature 'dsh-bridge-extras) feature)))
+                ((symbol-function 'dsh-bridge-extras-latex-annotate)
+                 (lambda (&rest _)
+                   (error "annotator boom"))))
+        (should-error (dsh-bridge--latex-tag-equations (point-max))
+                      :type 'error)))
+    (should (equal (buffer-string) "\\(x\\) and \\(y\\)"))))
+
 (ert-deftest dsh-bridge-view-latex-span-shape ()
   "A span records the whole delimited text and the inner TeX."
   (let ((span (car (dsh-bridge-test--latex-spans "foo \\(x\\) bar"))))
