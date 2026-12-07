@@ -4533,8 +4533,8 @@ rest of the match may extend past it)."
 (defun dsh-bridge--latex-skip-code-span (end)
   "Skip past the Markdown code span starting at point.
 Point must be at the start of a run of backtick characters.  The code
-span is closed by a later run of exactly the same length, before END
-(it is allowed to cross line endings).  If no closer is found, just move
+span must be closed by a later run of exactly the same length, before
+END (it is allowed to cross line endings).  If no closer is found, move
 point past the opening run."
   (let ((run (skip-chars-forward "`" end)))
     (when (> run 0)
@@ -4545,15 +4545,6 @@ point past the opening run."
           (when (= (- (point) (match-beginning 0)) run)
             (setq close (point))))
         (goto-char (or close opener-end))))))
-
-(defun dsh-bridge--latex-at-line-end-p (position end)
-  "Return non-nil if only blanks separate POSITION from its line end.
-END bounds the check, so a line whose newline lies beyond END counts as
-ended when only blanks remain before END."
-  (save-excursion
-    (goto-char position)
-    (skip-chars-forward " \t" end)
-    (or (>= (point) end) (eolp))))
 
 (defun dsh-bridge--latex-display-opener-p (position)
   "Whether a display equation opens at POSITION.
@@ -4591,28 +4582,29 @@ which case it is rendered like an inline equation.  Any equation that is
 unclosed, or has zero length, is ignored."
   (save-excursion
     (goto-char from)
-    (unless (bolp)
-      (forward-line 1))
+    (unless (bolp) (forward-line 1))
     (let (found)
       (while (and (not found) (< (point) end))
         (skip-chars-forward " ")
         (when (and (< (point) end)
 		   (dsh-bridge--latex-display-opener-p (point)))
-          (let* ((bracket (eq (char-after) ?\\))
+          (let* ((dollar (eq (char-after) ?$))
 		 (beg (point))
 		 (content-start (+ (point) 2))
-		 (close (if bracket "\\]" "$$"))
 		 (limit (min end (+ beg dsh-bridge--latex-max-span)))
-		 (candidate (dsh-bridge--latex-search-unescaped
-			     close content-start limit)))
+		 (pos (dsh-bridge--latex-search-unescaped
+		       (if dollar "$$" "\\]") content-start limit)))
 	    ;; Span must be non-empty (whitespace-only is fine).
-	    (when (and candidate (< content-start candidate))
-	      (let* ((block-end (+ candidate (length close)))
-		     (line-end (dsh-bridge--latex-at-line-end-p block-end end)))
-		(when (or line-end (not bracket))
-		  (setq found (list beg content-start candidate block-end line-end)))))))
-        (unless found
-          (forward-line 1)))
+	    (when (and pos (< content-start pos))
+	      (let* ((block-end (+ pos 2))
+		     (line-end (save-excursion
+				 (goto-char block-end)
+				 (skip-chars-forward " \t" end)
+				 (or (>= (point) end) (eolp)))))
+		(when (or line-end dollar)
+		  (setq found (list beg content-start pos
+				    block-end line-end)))))))
+        (unless found (forward-line 1)))
       found)))
 
 (defun dsh-bridge--latex-inline-span (start content-start content-end
@@ -4644,33 +4636,24 @@ failure, move point past the opening delimiter."
     (or (dsh-bridge--latex-inline-span start content-start found-end 2)
 	(progn (goto-char content-start) nil))))
 
-(defun dsh-bridge--latex-search-dollar-run (run limit)
-  "Return the start of the first unescaped run of exactly RUN dollars.
-The run must start before LIMIT; return nil when there is none.  Search
-starts at point and leaves point unchanged."
-  (save-excursion
-    (let (found done)
-      (while (and (not found) (not done))
+(defun dsh-bridge--latex-inline-dollars (start run end)
+  "Match an inline equation opened at START by RUN dollars, up to END.
+The equation must be closed with an unescaped run of RUN dollars.
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) if a match is
+found; otherwise, move point past the opening run and return nil."
+  (let* ((content-start (+ start run))
+         (limit (min end (+ start dsh-bridge--latex-max-span)))
+	 found-end done)
+    (save-excursion
+      (goto-char content-start)
+      (while (and (not found-end) (not done))
         (if (not (re-search-forward "\\$+" limit t))
             (setq done t)
           (let ((start (match-beginning 0)))
             (if (and (= (- (match-end 0) start) run)
                      (not (dsh-bridge--latex-escaped-at-p start)))
-                (setq found start)
-              (goto-char (match-end 0))))))
-      found)))
-
-(defun dsh-bridge--latex-inline-dollars (start run end)
-  "Match inline dollar math opened at START by a run of RUN dollars.
-Search before END.  The closer is the first unescaped run of exactly RUN
-dollars, so a two-dollar opener matches $$...$$ and a three-dollar opener
-$$$...$$$, as on the web.  Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END
-DISPLAY), or nil.  On failure, move point past the opening run."
-  (let* ((content-start (+ start run))
-         (limit (min end (+ start dsh-bridge--latex-max-span)))
-         (found-end (save-excursion
-                      (goto-char content-start)
-                      (dsh-bridge--latex-search-dollar-run run limit))))
+                (setq found-end start)
+	      (goto-char (match-end 0)))))))
     (or (dsh-bridge--latex-inline-span start content-start found-end run)
 	(progn (goto-char content-start) nil))))
 
