@@ -4489,13 +4489,11 @@ The await segment appears while a question or approval is pending."
 ;; We scan for equations in DSH-View reply segments, to be replaced
 ;; with rendered images.  A cheap check for any supported delimiter,
 ;; using `dsh-bridge--latex-delimiter-re', gates a more careful scan.
-;; That scan locates display-type equations first, which are line-
-;; anchored block constructs, and then looks for inline equations only
-;; in the gaps between them, so a display equation always wins over an
-;; inline form that would contain it.  Fenced code is handled by the
-;; caller; indented code lines and code spans are skipped here.  This
-;; is not a strict Markdown/LaTeX parser, but one favoring speed and
-;; simplicity.
+;; That scan first locates display-type equations (line-anchored block
+;; constructs), then looks for inline equations in the gaps between
+;; them.  It skips indented code lines and code spans, while fenced
+;; code is excluded by `dsh-bridge--view-insert-segment' beforehand.
+;; This is not a strict parser, but one favoring speed and simplicity.
 
 (defconst dsh-bridge--latex-max-span 4000
   "Maximum distance to scan for an equation's closer.")
@@ -4607,10 +4605,17 @@ is non-nil, reject the equation if it does not end on its own line."
 (defun dsh-bridge--latex-next-display (from end)
   "Search FROM to END for the next display-type equation.
 Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) as produced by
-`dsh-bridge--latex-display-delimited', or nil when there is none.  Only
-a line start, indented by at most three spaces, opens a display equation;
-an opener whose closer is unacceptable is skipped over, so a line that
-merely looks like one is left to the inline scan."
+`dsh-bridge--latex-display-delimited', or nil when there is none.
+In either case, leave point unchanged.
+
+A display equation must either start at the beginning of a line, or
+separated from it by at most three space characters; any opening
+delimiter not meeting this condition is skipped.  A bracket-style
+display equation must terminate on a standalone line, with nothing else
+except spaces or tabs between it and the end of the line.  However, a
+dollar-style equation may be followed by text, in which case it is
+rendered like an inline equation.  Any equation that is unclosed, or has
+zero length, is ignored."
   (save-excursion
     (goto-char from)
     (unless (bolp)
@@ -4692,8 +4697,11 @@ DISPLAY), or nil.  On failure, move point past the opening run."
   "Search FROM to LIMIT for the next inline equation.
 Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) with a nil DISPLAY,
 or nil when there is none.  Both the opener and its closer lie before
-LIMIT, so an inline equation never crosses a display-type one.  Indented
-code lines and single-line backtick spans are not scanned for openers."
+LIMIT, so an inline equation never crosses a display-type one.
+
+Inline equations may cross line endings but not blank lines.  Indented
+code lines and single-line backtick spans are not scanned for openers.
+Any equation that is unclosed, or has zero length, is ignored."
   (save-excursion
     (goto-char from)
     (let* ((styles dsh-bridge-view-latex-delimiters)
@@ -4754,19 +4762,14 @@ leave the source text unchanged."
 (defun dsh-bridge--latex-tag-equations (end)
   "Search for LaTeX equations from point to END, and process them.
 If an equation is found, call `dsh-bridge-extras-latex-annotate' in the
-`dsh-bridge-extras' library to annotate it.  The search region may be
-assumed to be free of fenced code blocks.
+`dsh-bridge-extras' library to annotate it.  The caller should ensure
+that the search region is free of fenced code blocks.
 
-Display-type equations are located first, and inline equations are
-scanned only in the gaps between them, so a display equation wins over
-an inline form that would contain it.  A display equation must start at
-a line start; a bracket closer must also end its line, while a dollar
-closer may be followed by text, and that equation is then rendered
-inline.  Inline math may cross line endings but not blank lines.
-Indented code lines and single-line backtick spans are not scanned for
-openers.  Math in blockquotes, lists, and table cells is scanned as
-ordinary text.  Unclosed and zero-length equations are ignored; a
-whitespace-only body is a span."
+The search proceeds by using `dsh-bridge--latex-next-display' to find
+display equations, then `dsh-bridge--latex-next-inline' to find inline
+equations in the gaps between them.  Thus, display equations win out
+over inline equations that would otherwise enclose them, which roughly
+replicates the behavior of the DSH web UI."
   (and dsh-bridge-view-latex
        dsh-bridge-view-latex-delimiters
        (< (point) end)
@@ -4781,8 +4784,6 @@ whitespace-only body is a span."
            (while (and enabled (< pos end))
              (setq display (dsh-bridge--latex-next-display pos end))
              (let ((gap-end (if display (nth 0 display) end)))
-               ;; Inline equations live in the gap before the display
-               ;; equation, so they cannot swallow it.
                (while (and enabled
                            (setq span (dsh-bridge--latex-next-inline
                                        pos gap-end)))
