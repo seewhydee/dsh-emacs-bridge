@@ -239,13 +239,14 @@ import type { Agent, AgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
-import { foldSurface } from '@deepseek-ai/dsh-session'
+import * as sessionModule from '@deepseek-ai/dsh-session'
 import type {
   Session,
   SessionEvent,
   SessionHeader,
   SessionId,
   SessionMessageProjection,
+  SurfaceFoldResult,
 } from '@deepseek-ai/dsh-session'
 // Type-only: pulls the `user-questions/request` waterfall declaration (the
 // ask-user seam the bridge answers) into the cordis Events merge. Erased at
@@ -411,6 +412,45 @@ import {
 export const name = 'dsh-bridge'
 
 export const inject = ['agents', 'webServer', 'sessions', 'sessionPersistence']
+
+/** The host's own surface fold over a persisted event log. */
+type FoldSurface = (
+  events: readonly SessionEvent[],
+  projections?: readonly SessionMessageProjection[],
+) => SurfaceFoldResult
+
+/**
+ * `foldSurface` lived in `@deepseek-ai/dsh-session` through the 0.2.2 release and
+ * moved to `@deepseek-ai/dsh-session-store` when the 0.2.3 generation split the
+ * Session implementation out of the definitions package. A named import of
+ * either spelling fails to link on the other generation, so read the old
+ * package's namespace (where a removed export is simply absent) and import the
+ * store package only when that namespace has no fold. The store package is an
+ * optional peer: a split host's loader answers it from the running
+ * installation, while the release has neither the package nor the export and
+ * takes the legacy branch.
+ */
+const legacyFoldSurface = (sessionModule as { foldSurface?: FoldSurface }).foldSurface
+let storeFoldSurface: Promise<FoldSurface> | undefined
+
+/** Fold one log with the running host's surface implementation. */
+async function foldSurfaceCompat(
+  events: readonly SessionEvent[],
+  projections: readonly SessionMessageProjection[],
+): Promise<SurfaceFoldResult> {
+  if (legacyFoldSurface !== undefined) return legacyFoldSurface(events, projections)
+  storeFoldSurface ??= (async () => {
+    // A non-literal specifier stays out of TypeScript's module resolution and
+    // the bundle; the host's loader resolves it at run time.
+    const specifier: string = '@deepseek-ai/dsh-session-store'
+    const store = await import(specifier) as { foldSurface?: FoldSurface }
+    if (typeof store.foldSurface !== 'function') {
+      throw new Error('@deepseek-ai/dsh-session-store does not export foldSurface')
+    }
+    return store.foldSurface
+  })()
+  return (await storeFoldSurface)(events, projections)
+}
 
 /**
  * Plugin config. Both fields are volatile so the settings pipeline serves
@@ -1164,7 +1204,8 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   /** The business result of one host RPC self-call. */
-  type RpcResult = { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } }
+  type RpcResult = { ok: true; value: unknown }
+    | { ok: false; error: { code: string; message: string; status?: number } }
 
   /**
    * Minimal face of the optional `connection` service: the trusted in-process
@@ -1184,7 +1225,7 @@ export function apply(ctx: Context, config?: Config): void {
 
   /**
    * Dispatch one host RPC in-process and unwrap its result. The bridge proxies
-   * `session/modelCatalog`/`session/selectModel` through the genuine Typert
+   * the model catalog and `session/selectModel` through the genuine Typert
    * Remote handlers, so selection state and validation stay host-owned and
    * parity with the web UI is exact. METHOD is the slash-form endpoint
    * (`namespace/method`); PAYLOAD must already be the `{ args }`
@@ -1225,10 +1266,41 @@ export function apply(ctx: Context, config?: Config): void {
     if (!response.ok) {
       return {
         ok: false,
-        error: { code: 'internal', message: `RPC ${method} failed: HTTP ${response.status}` },
+        error: {
+          code: 'internal',
+          message: `RPC ${method} failed: HTTP ${response.status}`,
+          status: response.status,
+        },
       }
     }
     return rpcUnwrapResponse(text)
+  }
+
+  /**
+   * The Remote namespace that publishes the deployment model catalog. The
+   * 0.2.3 generation moved it from `session` to `models`; the 0.2.2 release
+   * serves only the old namespace. Probe the new one first and remember the
+   * answer, so a host that predates the move pays one 404 per process. A
+   * known route's business failure is returned as-is; only the API's
+   * unknown-endpoint answer falls back.
+   */
+  let catalogMethod: string | undefined
+
+  async function modelCatalogRpc(): Promise<RpcResult | null> {
+    const methods = catalogMethod === undefined
+      ? ['models/catalog', 'session/modelCatalog']
+      : [catalogMethod]
+    let last: RpcResult | null = null
+    for (const method of methods) {
+      const result = await rpcCall(method, rpcArgsPayload({}))
+      last = result
+      if (result !== null && result.ok) {
+        catalogMethod = method
+        return result
+      }
+      if (result === null || result.error.status !== 404) return result
+    }
+    return last
   }
 
   /** Map a host RPC error code onto the bridge's HTTP status conventions. */
@@ -1870,7 +1942,7 @@ export function apply(ctx: Context, config?: Config): void {
       const handle = await sessionPersistence.open(sessionId, 'read')
       try {
         const events = (await handle.read()).events
-        const { nodes } = foldSurface(events, sessions.messageProjections)
+        const { nodes } = await foldSurfaceCompat(events, sessions.messageProjections)
         return assistantTurnForMessage({ nodes, events }, messageId)
       } finally {
         await handle.close()
@@ -2155,7 +2227,7 @@ export function apply(ctx: Context, config?: Config): void {
     let surfaceSeqs: ReadonlySet<number>
     let epoch: number
     try {
-      const surface = foldSurface(events, sessions.messageProjections)
+      const surface = await foldSurfaceCompat(events, sessions.messageProjections)
       surfaceSeqs = new Set<number>(surface.nodes as readonly number[])
       epoch = surface.replacements.length
     } catch (error: unknown) {
@@ -2249,7 +2321,7 @@ export function apply(ctx: Context, config?: Config): void {
 
   /** Resolve the catalog display name for a selection, best-effort. */
   async function resolveModelName(provider: string, model: string): Promise<string | null> {
-    const result = await rpcCall('session/modelCatalog', rpcArgsPayload({}))
+    const result = await modelCatalogRpc()
     if (result === null || !result.ok) return null
     return catalogModelName(result.value, provider, model)
   }
@@ -2923,8 +2995,9 @@ export function apply(ctx: Context, config?: Config): void {
         return
       }
 
-      // The prompt buffer's model catalog: the host's genuine
-      // `session/modelCatalog` Remote for the groups, plus the session's
+      // The prompt buffer's model catalog: the host's genuine catalog Remote
+      // (`models/catalog` on the 0.2.3 generation, `session/modelCatalog` on
+      // the 0.2.2 release) for the groups, plus the session's
       // durable `modelSelection` projection for the current pick (the same
       // `next ?? lastUsed ?? catalog.default` fold the web UI's model
       // directory computes). The catalog is forwarded verbatim, with `current`
@@ -2932,7 +3005,7 @@ export function apply(ctx: Context, config?: Config): void {
       if (req.method === 'GET' && pathname === '/dsh-bridge/models') {
         try {
           const target = await resolveTarget(url.searchParams.get('sessionId') ?? undefined)
-          const result = await rpcCall('session/modelCatalog', rpcArgsPayload({}))
+          const result = await modelCatalogRpc()
           if (result === null) {
             sendJson(res, 502, { error: 'model catalog RPC returned a malformed response' })
             return
