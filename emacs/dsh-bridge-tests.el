@@ -15109,6 +15109,27 @@ exercises the fenced-code isolation that precedes equation scanning."
   (should (equal (dsh-bridge-test--latex-sources "\\[x \\\\] y\\]")
                  '("x \\\\] y"))))
 
+(ert-deftest dsh-bridge-view-latex-blockquote ()
+  "A block quote prefix does not hide a display equation opener."
+  (dolist (text '("> $$\n> x\n> $$"
+                  "> \\[\n> x\n> \\]"
+                  "> > $$\n> > x\n> > $$"
+                  "  > $$x$$"
+                  "> $$\n>\n> x\n> $$"))
+    (should (equal (dsh-bridge-test--latex-display-flags text) '(t))))
+  ;; A body line without the markers still lazily continues the formula.
+  (should (equal (dsh-bridge-test--latex-display-flags "> $$\nx\n> $$")
+                 '(t)))
+  ;; A closer followed by text keeps the span inline.
+  (should (equal (dsh-bridge-test--latex-display-flags "> $$x\n> $$ tail")
+                 '(nil)))
+  ;; Inline math crossing lines inside a block quote is still one span.
+  (let ((spans (dsh-bridge-test--latex-spans "> \\(x\n> y\\)")))
+    (should (= (length spans) 1))
+    (should-not (nth 6 (car spans))))
+  ;; A block-quoted blank line ends an inline span.
+  (should-not (dsh-bridge-test--latex-spans "> \\(x\n>\n> y\\)")))
+
 (ert-deftest dsh-bridge-view-latex-display-precedes-inline ()
   "A display form beginning a line wins over inline math inside it."
   (let ((spans (dsh-bridge-test--latex-spans "\\[x \\(y\\) z\\]")))

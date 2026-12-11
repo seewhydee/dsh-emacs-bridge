@@ -169,9 +169,10 @@ $...$ pairs, so discussions of currency may be mistaken for math.
 A display equation is rendered standalone on screen line, separated from
 preceding or following text.  A `display-bracket' equation must occupy a
 standalone line -- i.e., starting at the beginning of a line, preceded
-by at most three spaces, and followed only by optional whitespace at the
-end of a line.  If `display-dollar' equation occupies a standalone line,
-it is rendered similarly; otherwise, it is rendered inline."
+by at most three spaces and any block quote markers, and followed only by
+optional whitespace at the end of a line.  If a `display-dollar' equation
+occupies a standalone line, it is rendered similarly; otherwise, it is
+rendered inline."
   :type '(set (const :tag "Inline parentheses" inline-paren)
               (const :tag "Inline dollars" inline-dollar)
               (const :tag "Display brackets" display-bracket)
@@ -4490,10 +4491,12 @@ The await segment appears while a question or approval is pending."
 ;; with rendered images.  A cheap check for any supported delimiter,
 ;; using `dsh-bridge--latex-delimiter-re', gates a more careful scan.
 ;; That scan first locates display equations (line-anchored block
-;; constructs), then looks for inline equations in the gaps between
-;; them.  It skips indented code lines and code spans, while fenced
-;; code is excluded by `dsh-bridge--view-insert-segment' beforehand.
-;; This is not a strict parser, but one favoring speed and simplicity.
+;; constructs, which may sit after block quote markers), then looks for
+;; inline equations in the gaps between them.  It skips indented code
+;; lines and code spans, while fenced code is excluded by
+;; `dsh-bridge--view-insert-segment' beforehand.  The annotated TeX
+;; drops the block quote markers on continuation lines.  This is not a
+;; strict parser, but one favoring speed and simplicity.
 
 (defconst dsh-bridge--latex-max-span 4000
   "Maximum distance to scan for an equation's closer.")
@@ -4546,13 +4549,67 @@ point past the opening run."
             (setq close (point))))
         (goto-char (or close opener-end))))))
 
+(defconst dsh-bridge--latex-quote-prefix-re
+  "[ ]\\{0,3\\}\\(?:>[ \t]\\{0,4\\}\\)+"
+  "Regexp matching the block quote markers that begin a line.
+The leading spaces are indentation outside the marker; each `>' may be
+followed by up to four spaces or tabs, which cover its optional padding
+and up to three spaces of content indentation.")
+
+(defun dsh-bridge--latex-quote-prefix-end ()
+  "Return the end of the block quote prefix at the current line start.
+Return nil when the line begins with no block quote marker."
+  (save-excursion
+    (beginning-of-line)
+    (when (looking-at dsh-bridge--latex-quote-prefix-re)
+      (match-end 0))))
+
+(defun dsh-bridge--latex-display-line-start ()
+  "Return where a display equation may open on the current line.
+That is after the line's block quote markers, if it has any, and after
+up to three spaces of indentation.  Return nil for a line indented as
+code, which cannot open a display equation."
+  (save-excursion
+    (let ((prefix-end (dsh-bridge--latex-quote-prefix-end)))
+      (if prefix-end
+          (and (not (memq (char-after prefix-end) '(?\s ?\t)))
+               prefix-end)
+        (beginning-of-line)
+        (skip-chars-forward " " (min (line-end-position) (+ (point) 3)))
+        (and (not (memq (char-after) '(?\s ?\t)))
+             (point))))))
+
+(defun dsh-bridge--latex-quote-depth-at (position)
+  "Return the number of block quote markers that begin POSITION's line.
+POSITION may lie anywhere on the line; only the line's leading markers
+are counted."
+  (save-excursion
+    (goto-char position)
+    (beginning-of-line)
+    (let ((end (dsh-bridge--latex-quote-prefix-end)))
+      (if end
+          (how-many ">" (line-beginning-position) end)
+        0))))
+
+(defun dsh-bridge--latex-strip-quote-prefixes (text depth)
+  "Remove up to DEPTH block quote markers from each line of TEXT.
+The first line is unchanged, since its markers precede TEXT.  A line
+with fewer markers (a lazy continuation) keeps what it has."
+  (if (<= depth 0)
+      text
+    (replace-regexp-in-string
+     (concat "\\(\r\n\\|[\n\r]\\)"
+             "\\(?:\\(?:[ \t]*>[ \t]?\\)\\{1,"
+             (number-to-string depth)
+             "\\}\\)")
+     "\\1" text)))
+
 (defun dsh-bridge--latex-display-opener-p (position)
   "Whether a display equation opens at POSITION.
-This holds if POSITION is at the start of a line, or separated from the
-start of the line by up to three spaces (which do not count as part of
-the opener), followed by an opener.  The opener constitutes match string
-1, and must be either \"\\\\=[\" or \"$$\" (with no third \"$\"),
-depending on `dsh-bridge-view-latex-delimiters'."
+POSITION must be where a line's content starts, as returned by
+`dsh-bridge--latex-display-line-start'.  The opener must be either
+\"\\\\=[\" or \"$$\" (with no third \"$\"), depending on
+`dsh-bridge-view-latex-delimiters'."
   (let* ((styles dsh-bridge-view-latex-delimiters)
 	 (bracket (memq 'display-bracket styles))
 	 (dollar (memq 'display-dollar styles)))
@@ -4560,9 +4617,7 @@ depending on `dsh-bridge-view-latex-delimiters'."
       (save-match-data
 	(save-excursion
 	  (goto-char position)
-	  (beginning-of-line)
-	  (and (looking-at " \\{0,3\\}\\(\\\\\\[\\|\\$\\$\\(?:[^$]\\|\\'\\)\\)")
-               (= (match-beginning 1) position)
+	  (and (looking-at "\\(\\\\\\[\\|\\$\\$\\(?:[^$]\\|\\'\\)\\)")
 	       (if (eq (char-after position) ?\\) bracket dollar)))))))
 
 (defun dsh-bridge--latex-next-display (from end)
@@ -4573,37 +4628,37 @@ equation ended on its own line (i.e., there is nothing, or only
 whitespace, from the closer to the line end).  In either case, leave
 point unchanged.
 
-A display equation must start at the beginning of a line, or separated
-from it by at most three space characters; any opening delimiter not
-meeting this condition is skipped.  A bracket-style equation must end on
-a standalone line, with nothing else but spaces or tabs up to the end of
-the line.  A dollar-style equation, however, may be followed by text, in
-which case it is rendered like an inline equation.  Any equation that is
-unclosed, or has zero length, is ignored."
+A display equation must start where a line's content starts (after at
+most three spaces and any block quote markers); any opening delimiter
+not meeting this condition is skipped.  A bracket-style equation must
+end on a standalone line, with nothing else but spaces or tabs up to the
+end of the line.  A dollar-style equation, however, may be followed by
+text, in which case it is rendered like an inline equation.  Any
+equation that is unclosed, or has zero length, is ignored."
   (save-excursion
     (goto-char from)
     (unless (bolp) (forward-line 1))
     (let (found)
       (while (and (not found) (< (point) end))
-        (skip-chars-forward " ")
-        (when (and (< (point) end)
-		   (dsh-bridge--latex-display-opener-p (point)))
-          (let* ((dollar (eq (char-after) ?$))
-		 (beg (point))
-		 (content-start (+ (point) 2))
-		 (limit (min end (+ beg dsh-bridge--latex-max-span)))
-		 (pos (dsh-bridge--latex-search-unescaped
-		       (if dollar "$$" "\\]") content-start limit)))
-	    ;; Span must be non-empty (whitespace-only is fine).
-	    (when (and pos (< content-start pos))
-	      (let* ((block-end (+ pos 2))
-		     (line-end (save-excursion
-				 (goto-char block-end)
-				 (skip-chars-forward " \t" end)
-				 (or (>= (point) end) (eolp)))))
-		(when (or line-end dollar)
-		  (setq found (list beg content-start pos
-				    block-end line-end)))))))
+        (let ((line-start (dsh-bridge--latex-display-line-start)))
+          (when (and line-start (< line-start end)
+		     (dsh-bridge--latex-display-opener-p line-start))
+            (let* ((dollar (eq (char-after line-start) ?$))
+		   (beg line-start)
+		   (content-start (+ line-start 2))
+		   (limit (min end (+ beg dsh-bridge--latex-max-span)))
+		   (pos (dsh-bridge--latex-search-unescaped
+			 (if dollar "$$" "\\]") content-start limit)))
+	      ;; Span must be non-empty (whitespace-only is fine).
+	      (when (and pos (< content-start pos))
+		(let* ((block-end (+ pos 2))
+		       (line-end (save-excursion
+				   (goto-char block-end)
+				   (skip-chars-forward " \t" end)
+				   (or (>= (point) end) (eolp)))))
+		  (when (or line-end dollar)
+		    (setq found (list beg content-start pos
+				      block-end line-end))))))))
         (unless found (forward-line 1)))
       found)))
 
@@ -4613,15 +4668,18 @@ unclosed, or has zero length, is ignored."
 CONTENT-START is the first position after the opener, and CLOSE-LENGTH is
 the length of the closing delimiter that follows CONTENT-END.  A span is
 valid when its body is non-empty (whitespace alone counts) and contains no
-blank line.  The return value is (BLOCK-BEG EQN-BEG EQN-END BLOCK-END
-DISPLAY) with a nil DISPLAY: inline math."
+blank line; a line holding only block quote markers is blank inside its
+quote.  The return value is (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY)
+with a nil DISPLAY: inline math."
   (and content-end
        ;; A zero-length body is not a span; the companion cannot annotate it.
        (< content-start content-end)
-       ;; Check that there's no blank line in the span.
+       ;; Check that there's no blank line in the span.  A line holding
+       ;; only block quote markers is blank inside the quote.
        (not (save-excursion
               (goto-char content-start)
-              (re-search-forward "\n[ \t]*\n" content-end t)))
+              (re-search-forward "\n[ \t]*\\(?:>[ \t]*\\)*\n"
+                                 content-end t)))
        (list start content-start content-end (+ content-end close-length)
              nil)))
 
@@ -4663,9 +4721,10 @@ Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) with a nil DISPLAY,
 or nil when there is none.  Both the opener and its closer lie before
 LIMIT, so an inline equation never crosses a display equation.
 
-Inline equations may cross line endings but not blank lines.  Indented
-code lines and code spans are not scanned for openers.  Any equation
-that is unclosed, or has zero length, is ignored."
+Inline equations may cross line endings but not blank lines, including a
+line that holds only block quote markers.  Indented code lines and code
+spans are not scanned for openers.  Any equation that is unclosed, or has
+zero length, is ignored."
   (save-excursion
     (goto-char from)
     (let* ((styles dsh-bridge-view-latex-delimiters)

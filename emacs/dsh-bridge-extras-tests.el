@@ -871,6 +871,41 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
                                                      (point-max))
                      "before \\(x\\) after\n\n")))))
 
+(ert-deftest dsh-bridge-extras-latex-blockquote-source ()
+  "Recorded TeX drops the equation's block quote markers."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill
+     "> $$\n> \\begin{aligned}\n> a &= b\n> \\end{aligned}$$")
+    (let* ((spans (dsh-bridge-extras-tests--latex-spans))
+           (plist (nth 3 (car spans))))
+      (should (= (length spans) 1))
+      (should (plist-get plist :display))
+      (should (equal (plist-get plist :source)
+                     "$$\n> \\begin{aligned}\n> a &= b\n> \\end{aligned}$$"))
+      (should (equal (plist-get plist :tex)
+                     "\\begin{aligned}\na &= b\n\\end{aligned}"))))
+  ;; Each line loses only its own quote depth; an extra `>' is TeX.
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "> $$\n> a\n> > b\n> $$")
+    (should (equal (plist-get (nth 3 (car (dsh-bridge-extras-tests--latex-spans)))
+                              :tex)
+                   "a\n> b")))
+  ;; Nested block quotes lose every marker of their depth.
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "> > $$\n> > x\n> > $$")
+    (should (equal (plist-get (nth 3 (car (dsh-bridge-extras-tests--latex-spans)))
+                              :tex)
+                   "x"))))
+
+(ert-deftest dsh-bridge-extras-latex-blockquote-inline ()
+  "Inline math crossing block-quoted lines loses their markers."
+  (with-temp-buffer
+    (dsh-bridge-extras-tests--latex-fill "> \\(x\n> y\\)")
+    (let ((plist (nth 3 (car (dsh-bridge-extras-tests--latex-spans)))))
+      (should-not (plist-get plist :display))
+      (should (equal (plist-get plist :source) "\\(x\n> y\\)"))
+      (should (equal (plist-get plist :tex) "x\ny")))))
+
 (ert-deftest dsh-bridge-extras-latex-multiple-and-source-only ()
   "Each span is tagged separately, including source-only equations."
   (with-temp-buffer

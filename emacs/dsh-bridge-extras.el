@@ -948,9 +948,10 @@ Each value is a plist with :image, :bytes, and :serial.")
 BLOCK-BEG through BLOCK-END covers the equation and its delimiters; that
 is the text the overlay covers and the copy-source command yields.
 EQN-BEG and EQN-END delimit the TeX source inside it, excluding the
-delimiters.  DISPLAY non-nil means display math, which selects the
-renderer's display layout and centers the image vertically; nil means
-inline math.
+delimiters.  The recorded TeX also drops the block quote markers that
+begin its continuation lines; the recorded source keeps them.  DISPLAY
+non-nil means display math, which selects the renderer's display layout
+and centers the image vertically; nil means inline math.
 
 The span gets a `dsh-bridge-latex' property and an overlay with
 `help-echo', `mouse-face', and the copy-source keymap.  Renderable spans
@@ -973,9 +974,12 @@ property and overlay already added."
             (list "equation span out of range")))
   (add-hook 'kill-buffer-hook
             #'dsh-bridge--latex-reap-on-kill nil t)
-  (let* ((source (buffer-substring-no-properties block-beg block-end))
-         (tex (string-trim
-               (buffer-substring-no-properties eqn-beg eqn-end)))
+  (let* ((quote-depth (dsh-bridge--latex-quote-depth-at block-beg))
+	 (source (buffer-substring-no-properties block-beg block-end))
+	 (tex (string-trim
+	       (dsh-bridge--latex-strip-quote-prefixes
+		(buffer-substring-no-properties eqn-beg eqn-end)
+		quote-depth)))
 	 ;; Regexp matching a TeX \\tag control sequence in an
 	 ;; equation source.
 	 (tag-re "\\\\tag\\(?:\\'\\|[^[:alpha:]]\\)")
