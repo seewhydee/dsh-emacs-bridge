@@ -4526,7 +4526,7 @@ fall through to the activity item instead of following the later link."
                      (and beg end (<= beg (point)) (<= (point) end)))))
                 ((symbol-function 'markdown-wiki-link-p) (lambda () nil))
                 ((symbol-function 'markdown-link-at-pos) (lambda (&rest _) nil))
-                ((symbol-function 'dsh-bridge-extras-inspect-item)
+                ((symbol-function 'dsh-bridge-inspect-item)
                  (lambda () (interactive) (setq inspected t))))
         (dsh-bridge-view-enter))
       (should-not followed)
@@ -4555,7 +4555,7 @@ same guard without it."
             (inspected nil))
         (cl-letf (((symbol-function 'find-file)
                    (lambda (file &rest _) (setq opened file)))
-                  ((symbol-function 'dsh-bridge-extras-inspect-item)
+                  ((symbol-function 'dsh-bridge-inspect-item)
                    (lambda () (interactive) (setq inspected t))))
           (dsh-bridge-view-enter))
         (should-not opened)
@@ -4607,7 +4607,7 @@ same guard without it."
           (inspected nil))
       (insert (propertize "thinking\n" 'dsh-bridge-activity '(4 . 0)))
       (goto-char (point-min))
-      (cl-letf (((symbol-function 'dsh-bridge-extras-inspect-item)
+      (cl-letf (((symbol-function 'dsh-bridge-inspect-item)
                  (lambda () (interactive) (setq inspected t))))
         (dsh-bridge-view-enter))
       (should inspected))))
@@ -14929,7 +14929,7 @@ EQN-END, and DISPLAY is the display-math flag."
                    (if (eq feature 'dsh-bridge-extras)
                        feature
                      (funcall real-require feature filename noerror))))
-                ((symbol-function 'dsh-bridge-extras-latex-annotate)
+                ((symbol-function 'dsh-bridge-latex-annotate)
                  (lambda (block-beg eqn-beg eqn-end block-end display)
                    (push (list block-beg eqn-beg eqn-end block-end
                                (buffer-substring-no-properties
@@ -14985,7 +14985,7 @@ exercises the fenced-code isolation that precedes equation scanning."
         (dsh-bridge-view-latex-delimiters dsh-bridge-test--latex-styles))
     (with-temp-buffer
       (insert "\\(x\\)")
-      (cl-letf (((symbol-function 'dsh-bridge-extras-latex-annotate)
+      (cl-letf (((symbol-function 'dsh-bridge-latex-annotate)
                  (lambda (&rest _) (setq spans t))))
         (dsh-bridge--latex-tag-equations (point-max))))
     (should-not spans))
@@ -15002,7 +15002,7 @@ exercises the fenced-code isolation that precedes equation scanning."
       (cl-letf (((symbol-function 'require)
                  (lambda (feature &optional _file _noerror)
                    (and (eq feature 'dsh-bridge-extras) feature)))
-                ((symbol-function 'dsh-bridge-extras-latex-annotate)
+                ((symbol-function 'dsh-bridge-latex-annotate)
                  (lambda (&rest _)
                    (error "annotator boom"))))
         (should-error (dsh-bridge--latex-tag-equations (point-max))

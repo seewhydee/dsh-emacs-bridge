@@ -96,7 +96,8 @@ file, replacing the path with the actual path to this repository's
 ```elisp
 (add-to-list 'load-path "/path/to/dsh-emacs-bridge/emacs")
 (require 'dsh-bridge)
-;; Optional: the detail inspector.  The baseline never loads it.
+;; Optional: the item inspector and LaTeX renderer.  The baseline loads
+;; it on demand for LaTeX spans; require it here to use the inspector.
 ;; (require 'dsh-bridge-extras)
 ```
 

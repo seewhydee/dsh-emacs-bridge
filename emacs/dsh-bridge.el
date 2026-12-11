@@ -1922,8 +1922,8 @@ fall back here if no menu is open."
 		     dsh-bridge--view-content-session)
 		    ((derived-mode-p 'dsh-bridge-describe-mode)
 		     dsh-bridge--describe-session)
-		    ((derived-mode-p 'dsh-bridge-extras-mode)
-		     (dsh-bridge-extras-session))
+		    ((derived-mode-p 'dsh-bridge-inspector-mode)
+		     (dsh-bridge-inspector-session))
 		    ((derived-mode-p 'dsh-bridge-sessions-mode)
 		     (tabulated-list-get-id)))))
       (unless (or session nodefault)
@@ -4716,7 +4716,7 @@ that is unclosed, or has zero length, is ignored."
 
 (defun dsh-bridge--latex-tag-equations (end)
   "Search for LaTeX equations from point to END, and process them.
-If an equation is found, call `dsh-bridge-extras-latex-annotate' in the
+If an equation is found, call `dsh-bridge-latex-annotate' in the
 `dsh-bridge-extras' library to annotate it.  An absent companion leaves
 the source untagged; an error signaled while loading a broken one
 propagates.  The caller should ensure that the search region is free of
@@ -4751,26 +4751,26 @@ replicates the behavior of the DSH web UI."
                            (setq span (dsh-bridge--latex-next-inline
                                        pos gap-end)))
                  (if (require 'dsh-bridge-extras nil t)
-                     (apply 'dsh-bridge-extras-latex-annotate span)
+                     (apply 'dsh-bridge-latex-annotate span)
                    (setq enabled nil))
                  (setq pos (nth 3 span))))
              (cond
               ((not enabled))
               (display
                (if (require 'dsh-bridge-extras nil t)
-                   (apply 'dsh-bridge-extras-latex-annotate display)
+                   (apply 'dsh-bridge-latex-annotate display)
                  (setq enabled nil))
                (setq pos (nth 3 display)))
               (t
                (setq pos end))))))))
 
-(defun dsh-bridge--latex-reap ()
+(defun dsh-bridge--latex-discard ()
   "Discard LaTeX span state for the current buffer, when extras is loaded.
 The companion owns the overlays and their registry; this is best effort
 so a failing cleanup cannot break a view fill."
   (when (featurep 'dsh-bridge-extras)
     (ignore-errors
-      (dsh-bridge-extras-latex-reap (current-buffer)))))
+      (dsh-bridge-latex-reap (current-buffer)))))
 
 ;;; Links in reply bodies
 
@@ -4857,7 +4857,7 @@ point.  Ordinary reply text has no inspector fallback."
 	 (fboundp 'markdown-enter-key))
     (markdown-enter-key))
    ((dsh-bridge--view-property-at-line 'dsh-bridge-activity)
-    (dsh-bridge-extras-inspect-item))
+    (dsh-bridge-inspect-item))
    (t
     (user-error "No RET action at point"))))
 
@@ -5194,12 +5194,12 @@ compose a reply (prompt) for the session, etc.
 (declare-function markdown-link-p "markdown-mode")
 (declare-function markdown-wiki-link-p "markdown-mode")
 (declare-function markdown-table-at-point-p "markdown-mode")
-(declare-function dsh-bridge-extras-inspect-item "dsh-bridge-extras")
-(declare-function dsh-bridge-extras-session "dsh-bridge-extras")
-(declare-function dsh-bridge-extras-latex-annotate
+(declare-function dsh-bridge-inspect-item "dsh-bridge-extras")
+(declare-function dsh-bridge-inspector-session "dsh-bridge-extras")
+(declare-function dsh-bridge-latex-annotate
                   "dsh-bridge-extras"
                   (block-beg eqn-beg eqn-end block-end display))
-(declare-function dsh-bridge-extras-latex-reap
+(declare-function dsh-bridge-latex-reap
                   "dsh-bridge-extras" (buffer))
 
 ;; These are named only in the branch that required markdown-mode, so declare
@@ -6045,7 +6045,7 @@ a full re-render instead; the same point rule then applies."
 	(let ((inhibit-read-only t))
 	  ;; A full re-render may show a different turn; drop any span
 	  ;; overlays and IDs belonging to the old content.
-	  (dsh-bridge--latex-reap)
+	  (dsh-bridge--latex-discard)
 	  (erase-buffer)
 	  (if (null turn)
 	      (setq-local dsh-bridge--view-provenance nil)
@@ -6121,7 +6121,7 @@ line to a query message)."
        (dsh-bridge--view-waiting
 	;; No content yet: refresh the placeholder/note line in place.
 	(let ((inhibit-read-only t))
-	  (dsh-bridge--latex-reap)
+	  (dsh-bridge--latex-discard)
 	  (erase-buffer)
 	  (dsh-bridge--view-insert-suffix 'new session-id)
 	  (goto-char (point-min)))
@@ -9831,7 +9831,7 @@ user-confirmed, so the mutators may still act on it."
 ;; Define the item inspector's entry point without loading the optional
 ;; library.  DSH-View invokes it only for an activity line at point.
 ;;;###autoload
-(autoload 'dsh-bridge-extras-inspect-item "dsh-bridge-extras"
+(autoload 'dsh-bridge-inspect-item "dsh-bridge-extras"
   "Inspect the DSH activity item at point." t)
 
 ;; We can't put the autoload cookie on the `transient-define-prefix'

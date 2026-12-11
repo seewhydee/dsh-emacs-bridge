@@ -1,4 +1,4 @@
-;;; dsh-bridge-extras-tests.el --- ERT tests for the DSH item inspector  -*- lexical-binding: t; -*-
+;;; dsh-bridge-extras-tests.el --- ERT tests for the DSH inspector and LaTeX spans  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026  Chong Yidong <cyd@stupidchicken.com>
 
@@ -103,19 +103,19 @@ list of requests in invocation order."
   `(let ((buffer (generate-new-buffer "*test-dsh-item*")))
      (unwind-protect
          (with-current-buffer buffer
-           (dsh-bridge-extras-mode)
-           (setq dsh-bridge-extras--session "s1"
-                 dsh-bridge-extras--turn 3
-                 dsh-bridge-extras--selector '(:kind thinking :seq 4 :ord 0)
-                 dsh-bridge-extras--generation 1)
-           (dsh-bridge-extras--handle-item (cons 200 ,response))
+           (dsh-bridge-inspector-mode)
+           (setq dsh-bridge--inspector-session "s1"
+                 dsh-bridge--inspector-turn 3
+                 dsh-bridge--inspector-selector '(:kind thinking :seq 4 :ord 0)
+                 dsh-bridge--inspector-generation 1)
+           (dsh-bridge--inspector-handle-item (cons 200 ,response))
            ,@body)
        (kill-buffer buffer))))
 
 (ert-deftest dsh-bridge-extras-mode-wraps-long-lines ()
   "The inspector wraps long content rather than truncating it."
   (with-temp-buffer
-    (dsh-bridge-extras-mode)
+    (dsh-bridge-inspector-mode)
     (should visual-line-mode)
     (should word-wrap)
     (should-not truncate-lines)))
@@ -129,24 +129,24 @@ list of requests in invocation order."
               (propertize "call\n" 'dsh-bridge-activity "c1")
               (propertize "orphan\n" 'dsh-bridge-activity '(tool-result . "c2"))))
     (goto-char (point-min))
-    (should (equal (dsh-bridge-extras--identity-at-point)
+    (should (equal (dsh-bridge--inspector-identity-at-point)
                    '(:kind thinking :seq 4 :ord 1)))
     (forward-line 1)
-    (should (equal (dsh-bridge-extras--identity-at-point)
+    (should (equal (dsh-bridge--inspector-identity-at-point)
                    '(:kind tool :call-id "c1")))
     (forward-line 1)
-    (should (equal (dsh-bridge-extras--identity-at-point)
+    (should (equal (dsh-bridge--inspector-identity-at-point)
                    '(:kind tool-result :call-id "c2")))))
 
 (ert-deftest dsh-bridge-extras-inspect-requires-an-activity-item ()
   "Session-only and ordinary-reply contexts never fall back to a turn inspector."
   (with-temp-buffer
-    (should-error (dsh-bridge-extras-inspect-item) :type 'user-error))
+    (should-error (dsh-bridge-inspect-item) :type 'user-error))
   (with-temp-buffer
     (dsh-bridge-view-mode)
     (setq-local dsh-bridge--view-content-session "s1"
                 dsh-bridge--view-turn 3)
-    (should-error (dsh-bridge-extras-inspect-item) :type 'user-error)))
+    (should-error (dsh-bridge-inspect-item) :type 'user-error)))
 
 (ert-deftest dsh-bridge-extras-inspect-thinking-fetches-only-that-block ()
   "RET's thinking target fetches one concrete block, never an index or latest turn."
@@ -163,9 +163,9 @@ list of requests in invocation order."
         (setq requests
               (dsh-bridge-extras-tests--with-requests
                   (lambda (_path) (cons 200 (dsh-bridge-extras-tests--thinking-response)))
-                (dsh-bridge-extras-inspect-item))))
+                (dsh-bridge-inspect-item))))
       (unwind-protect
-          (with-current-buffer dsh-bridge-extras-buffer-name
+          (with-current-buffer dsh-bridge-inspector-buffer-name
             (should (= (length requests) 1))
             (let ((path (cadr (car requests))))
               (should (string-match-p "/details/item?" path))
@@ -174,7 +174,7 @@ list of requests in invocation order."
               (should (string-match-p "seq=4" path))
               (should (string-match-p "ord=0" path))
               (should-not (string-match-p "latest\\|epoch=\\|cursor=" path)))
-            (should (equal (dsh-bridge-extras-session) "s1"))
+            (should (equal (dsh-bridge-inspector-session) "s1"))
             (should (equal (dsh-bridge--effective-session) "s1"))
             (should (equal (buffer-string)
                            (concat "Thinking — step 1\n"
@@ -182,10 +182,10 @@ list of requests in invocation order."
                                    "Directory    /work\n"
                                    "Observation  epoch 2, cursor 20\n\n"
                                    "complete reasoning\n")))
-            (should-not (alist-get 'entries dsh-bridge-extras--item))
+            (should-not (alist-get 'entries dsh-bridge--inspector-item))
             (should buffer-read-only)
             (should-not (buffer-modified-p)))
-        (kill-buffer dsh-bridge-extras-buffer-name))))))
+        (kill-buffer dsh-bridge-inspector-buffer-name))))))
 
 (ert-deftest dsh-bridge-extras-header-shows-session-label ()
   "The header shows the session title, its raw id, and a describe button."
@@ -211,18 +211,18 @@ list of requests in invocation order."
 (ert-deftest dsh-bridge-extras-menu-and-keys ()
   "The inspector publishes the DSH Bridge menu and its session keys."
   (with-temp-buffer
-    (dsh-bridge-extras-mode)
-    (should (eq (lookup-key dsh-bridge-extras-mode-map (kbd "f"))
-                #'dsh-bridge-extras-show-in-view))
-    (should (eq (lookup-key dsh-bridge-extras-mode-map (kbd "RET"))
-                #'dsh-bridge-extras-enter))
-    (should (eq (lookup-key dsh-bridge-extras-mode-map (kbd "D"))
-                #'dsh-bridge-extras-describe-session))
-    (should (eq (lookup-key dsh-bridge-extras-mode-map (kbd "r"))
-                #'dsh-bridge-extras-open-prompt))
-    (should (eq (lookup-key dsh-bridge-extras-mode-map (kbd "l"))
+    (dsh-bridge-inspector-mode)
+    (should (eq (lookup-key dsh-bridge-inspector-mode-map (kbd "f"))
+                #'dsh-bridge-inspector-show-in-view))
+    (should (eq (lookup-key dsh-bridge-inspector-mode-map (kbd "RET"))
+                #'dsh-bridge-inspector-enter))
+    (should (eq (lookup-key dsh-bridge-inspector-mode-map (kbd "D"))
+                #'dsh-bridge-inspector-describe-session))
+    (should (eq (lookup-key dsh-bridge-inspector-mode-map (kbd "r"))
+                #'dsh-bridge-inspector-open-prompt))
+    (should (eq (lookup-key dsh-bridge-inspector-mode-map (kbd "l"))
                 #'dsh-bridge-list-sessions))
-    (let ((menu (lookup-key dsh-bridge-extras-mode-map [menu-bar]))
+    (let ((menu (lookup-key dsh-bridge-inspector-mode-map [menu-bar]))
           found)
       (should (keymapp menu))
       (map-keymap (lambda (_key value)
@@ -235,24 +235,24 @@ list of requests in invocation order."
 (ert-deftest dsh-bridge-extras-menu-enable-states ()
   "Show-in-view shades without a view; Refresh shades while in flight."
   (with-temp-buffer
-    (dsh-bridge-extras-mode)
-    (setq-local dsh-bridge-extras--session "s1")
+    (dsh-bridge-inspector-mode)
+    (setq-local dsh-bridge--inspector-session "s1")
     ;; No item and no view: neither item can act.
-    (should-not (dsh-bridge-extras--menu-refresh-p))
-    (should-not (dsh-bridge-extras--menu-show-in-view-p))
-    (setq-local dsh-bridge-extras--selector (list :kind "thinking"))
-    (should (dsh-bridge-extras--menu-refresh-p))
-    (setq-local dsh-bridge-extras--inflight t)
-    (should-not (dsh-bridge-extras--menu-refresh-p))
+    (should-not (dsh-bridge--inspector-menu-refresh-p))
+    (should-not (dsh-bridge--inspector-menu-show-in-view-p))
+    (setq-local dsh-bridge--inspector-selector (list :kind "thinking"))
+    (should (dsh-bridge--inspector-menu-refresh-p))
+    (setq-local dsh-bridge--inspector-inflight t)
+    (should-not (dsh-bridge--inspector-menu-refresh-p))
     ;; A DSH-View showing the session enables Show in DSH-View.
-    (setq-local dsh-bridge-extras--inflight nil)
+    (setq-local dsh-bridge--inspector-inflight nil)
     (let ((view (get-buffer-create " *dsh-bridge-test-view*")))
       (unwind-protect
           (progn
             (with-current-buffer view
               (dsh-bridge-view-mode)
               (setq-local dsh-bridge--view-content-session "s1"))
-            (should (dsh-bridge-extras--menu-show-in-view-p)))
+            (should (dsh-bridge--inspector-menu-show-in-view-p)))
         (kill-buffer view)))))
 
 (ert-deftest dsh-bridge-extras-show-in-view-finds-activity-kinds ()
@@ -267,13 +267,13 @@ list of requests in invocation order."
                         ((:kind tool :call-id "c1") . 2)
                         ((:kind tool-result :call-id "c2") . 3)))
           (with-temp-buffer
-            (dsh-bridge-extras-mode)
-            (setq-local dsh-bridge-extras--session "show-kinds"
-                        dsh-bridge-extras--turn 3
-                        dsh-bridge-extras--selector (car case))
+            (dsh-bridge-inspector-mode)
+            (setq-local dsh-bridge--inspector-session "show-kinds"
+                        dsh-bridge--inspector-turn 3
+                        dsh-bridge--inspector-selector (car case))
             (cl-letf (((symbol-function 'pop-to-buffer)
                        (lambda (buffer &rest _) (set-buffer buffer))))
-              (dsh-bridge-extras-show-in-view)))
+              (dsh-bridge-inspector-show-in-view)))
           (with-current-buffer view
             (should (= (line-number-at-pos) (cdr case)))))
       (kill-buffer view))))
@@ -290,13 +290,13 @@ list of requests in invocation order."
     (unwind-protect
         (progn
           (with-temp-buffer
-            (dsh-bridge-extras-mode)
-            (setq-local dsh-bridge-extras--session "show-refill"
-                        dsh-bridge-extras--turn 3
-                        dsh-bridge-extras--selector '(:kind thinking :seq 4 :ord 0))
+            (dsh-bridge-inspector-mode)
+            (setq-local dsh-bridge--inspector-session "show-refill"
+                        dsh-bridge--inspector-turn 3
+                        dsh-bridge--inspector-selector '(:kind thinking :seq 4 :ord 0))
             (cl-letf (((symbol-function 'pop-to-buffer)
                        (lambda (buffer &rest _) (set-buffer buffer))))
-              (dsh-bridge-extras-show-in-view)))
+              (dsh-bridge-inspector-show-in-view)))
           (with-current-buffer view
             (should (equal dsh-bridge--view-turn 3))
             (should (eq dsh-bridge--view-activity t))
@@ -308,28 +308,28 @@ list of requests in invocation order."
   "Show-in-view never opens or resumes a missing DSH-View."
   (let (said)
     (with-temp-buffer
-      (dsh-bridge-extras-mode)
-      (setq-local dsh-bridge-extras--session "show-missing"
-                  dsh-bridge-extras--turn 3
-                  dsh-bridge-extras--selector '(:kind thinking :seq 4 :ord 0))
+      (dsh-bridge-inspector-mode)
+      (setq-local dsh-bridge--inspector-session "show-missing"
+                  dsh-bridge--inspector-turn 3
+                  dsh-bridge--inspector-selector '(:kind thinking :seq 4 :ord 0))
       (cl-letf (((symbol-function 'message)
                  (lambda (format-string &rest args)
                    (setq said (apply #'format format-string args)))))
-        (dsh-bridge-extras-show-in-view)))
+        (dsh-bridge-inspector-show-in-view)))
     (should (string-match-p "no DSH-View buffer" said))))
 
 (ert-deftest dsh-bridge-extras-session-resolves-effective-session ()
   "The inspector's item session is the shared session resolution."
   (let ((dsh-bridge-pinned-target "pinned"))
     (with-temp-buffer
-      (dsh-bridge-extras-mode)
-      (setq-local dsh-bridge-extras--session "s1")
-      (should (equal (dsh-bridge-extras-session) "s1"))
+      (dsh-bridge-inspector-mode)
+      (setq-local dsh-bridge--inspector-session "s1")
+      (should (equal (dsh-bridge-inspector-session) "s1"))
       (should (equal (dsh-bridge--effective-session) "s1"))
       (should (equal (dsh-bridge--effective-session nil t) "s1"))))
   ;; Outside the inspector, the accessor has nothing to report.
   (with-temp-buffer
-    (should-not (dsh-bridge-extras-session))))
+    (should-not (dsh-bridge-inspector-session))))
 
 (ert-deftest dsh-bridge-extras-dispatcher-focuses-inspector-session ()
   "The dispatcher's focus follows the inspector's item session."
@@ -339,8 +339,8 @@ list of requests in invocation order."
         (dsh-bridge--focus nil)
         (transient--original-buffer nil))
     (with-temp-buffer
-      (dsh-bridge-extras-mode)
-      (setq-local dsh-bridge-extras--session "s1")
+      (dsh-bridge-inspector-mode)
+      (setq-local dsh-bridge--inspector-session "s1")
       (dsh-bridge--dispatcher-init nil)
       (should (equal (car dsh-bridge--focus) "s1"))
       (should (eq (cdr dsh-bridge--focus) 'buffer))
@@ -409,7 +409,7 @@ list of requests in invocation order."
                               (dsh-bridge-extras-tests--page
                                "File: /work/f.txt\n-old\n+new\n"))
                         response)))
-        (dsh-bridge-extras-refresh))
+        (dsh-bridge-inspector-refresh))
       (should (= (line-number-at-pos) line))
       (should (string-match-p "^+new$" (buffer-string))))))
 
@@ -437,7 +437,7 @@ list of requests in invocation order."
                             "complete reasoning")))
         (should (string-match-p "complete reasoning" (buffer-string)))
         (should-not (string-match-p "not loaded" (buffer-string)))
-        (should dsh-bridge-extras--full-loaded)))))
+        (should dsh-bridge--inspector-full-loaded)))))
 
 (ert-deftest dsh-bridge-extras-deferred-item-declined-keeps-notice ()
   "Declining the full load leaves the size notice and sends no request."
@@ -458,12 +458,12 @@ list of requests in invocation order."
   "A refresh after a full load bypasses the confirmation probe."
   (dsh-bridge-extras-tests--with-item
       (dsh-bridge-extras-tests--thinking-response "short")
-    (setq dsh-bridge-extras--full-loaded t)
+    (setq dsh-bridge--inspector-full-loaded t)
     (let ((requests
            (dsh-bridge-extras-tests--with-requests
                (lambda (_path)
                  (cons 200 (dsh-bridge-extras-tests--thinking-response "short")))
-             (dsh-bridge-extras-refresh))))
+             (dsh-bridge-inspector-refresh))))
       (should (= (length requests) 1))
       (should (string-match-p "full=1" (cadr (car requests)))))))
 
@@ -474,7 +474,7 @@ list of requests in invocation order."
            (dsh-bridge-extras-tests--with-requests
                (lambda (_path)
                  (cons 200 (dsh-bridge-extras-tests--thinking-response "new")))
-             (dsh-bridge-extras-refresh))))
+             (dsh-bridge-inspector-refresh))))
       (should (= (length requests) 1))
       (should (string-match-p "kind=thinking" (cadr (car requests))))
       (should-not (string-match-p "epoch=\\|cursor=" (cadr (car requests)))))
@@ -486,7 +486,7 @@ list of requests in invocation order."
   (dsh-bridge-extras-tests--with-item (dsh-bridge-extras-tests--thinking-response "kept")
     (dsh-bridge-extras-tests--with-requests
         (lambda (_path) (cons 503 '((error . "down"))))
-      (dsh-bridge-extras-refresh))
+      (dsh-bridge-inspector-refresh))
     (should (string-match-p "kept" (buffer-string)))
     (should (string-match-p "down" (buffer-string)))))
 
@@ -504,17 +504,17 @@ list of requests in invocation order."
                 ((symbol-function 'dsh-bridge--request-async)
                  (lambda (_method _path _payload callback)
                    (push callback callbacks))))
-        (dsh-bridge-extras-inspect-item)
-        (dsh-bridge-extras-inspect-item))
+        (dsh-bridge-inspect-item)
+        (dsh-bridge-inspect-item))
       (unwind-protect
-          (with-current-buffer dsh-bridge-extras-buffer-name
+          (with-current-buffer dsh-bridge-inspector-buffer-name
             (let ((old (nth 1 callbacks))
                   (new (nth 0 callbacks)))
               (funcall old (cons 200 (dsh-bridge-extras-tests--thinking-response "old")))
               (should-not (string-match-p "old" (buffer-string)))
               (funcall new (cons 200 (dsh-bridge-extras-tests--thinking-response "new")))
               (should (string-match-p "new" (buffer-string)))))
-        (kill-buffer dsh-bridge-extras-buffer-name)))))
+        (kill-buffer dsh-bridge-inspector-buffer-name)))))
 
 (ert-deftest dsh-bridge-extras-killed-buffer-callback-is-inert ()
   "Completing a request after its inspector dies has no effect."
@@ -531,7 +531,7 @@ list of requests in invocation order."
                  (lambda (target &rest _) (setq buffer target)))
                 ((symbol-function 'dsh-bridge--request-async)
                  (lambda (_method _path _payload done) (setq callback done))))
-        (dsh-bridge-extras-inspect-item)))
+        (dsh-bridge-inspect-item)))
     (kill-buffer buffer)
     (should-not (funcall callback
                          (cons 200 (dsh-bridge-extras-tests--thinking-response))))))
@@ -539,19 +539,19 @@ list of requests in invocation order."
 (ert-deftest dsh-bridge-extras-json-is-pretty-printed ()
   "Valid JSON gets a readable presentation; invalid text stays verbatim."
   (with-temp-buffer
-    (dsh-bridge-extras--insert-json "{\"b\":1,\"a\":[2]}")
+    (dsh-bridge--inspector-insert-json "{\"b\":1,\"a\":[2]}")
     (should (string-match-p "\"b\": 1" (buffer-string)))
     (should-not (string-match-p "\\[raw\\]" (buffer-string))))
   (with-temp-buffer
-    (dsh-bridge-extras--insert-json "not JSON")
+    (dsh-bridge--inspector-insert-json "not JSON")
     (should (equal (buffer-string) "not JSON\n"))))
 
 (ert-deftest dsh-bridge-extras-diff-text-uses-diff-faces ()
   "Rendered diff lines are fontified without becoming an appliable patch."
   (with-temp-buffer
-    (dsh-bridge-extras-mode)
+    (dsh-bridge-inspector-mode)
     (let ((inhibit-read-only t))
-      (dsh-bridge-extras--insert-diff-text "-old\n+new\n context\n" nil))
+      (dsh-bridge--inspector-insert-diff-text "-old\n+new\n context\n" nil))
     (goto-char (point-min))
     (search-forward "-old")
     (should (eq (get-text-property (1- (point)) 'face)
@@ -578,7 +578,7 @@ list of requests in invocation order."
     (let ((visited nil))
       (cl-letf (((symbol-function 'find-file)
                  (lambda (path &optional _wildcards) (setq visited path))))
-        (dsh-bridge-extras-enter)
+        (dsh-bridge-inspector-enter)
         (should (equal visited "/work/f.txt"))))))
 
 (ert-deftest dsh-bridge-extras-markdown-unavailable-returns-nil ()
@@ -587,7 +587,7 @@ list of requests in invocation order."
              (lambda (feature &optional _file noerror)
                (if (eq feature 'markdown-mode) nil
                  (or noerror (signal 'file-missing (list feature)))))))
-    (should-not (dsh-bridge-extras--fontify-markdown "**hi**"))))
+    (should-not (dsh-bridge--inspector-fontify-markdown "**hi**"))))
 
 (ert-deftest dsh-bridge-extras-markdown-transfers-only-faces ()
   "Markdown properties cannot inject keymaps, display, or invisibility."
@@ -601,7 +601,7 @@ list of requests in invocation order."
                (add-text-properties (point-min) (point-max)
                                     '(face bold keymap (keymap (x . y))
                                       display "hidden" invisibility t read-only t)))))
-    (let ((result (dsh-bridge-extras--fontify-markdown "hello")))
+    (let ((result (dsh-bridge--inspector-fontify-markdown "hello")))
       (should (eq (get-text-property 0 'face result) 'bold))
       (should-not (get-text-property 0 'keymap result))
       (should-not (get-text-property 0 'display result))
@@ -610,8 +610,8 @@ list of requests in invocation order."
 
 (ert-deftest dsh-bridge-extras-markdown-large-text-skips-fontification ()
   "Text over the byte bound is unfontified, not truncated."
-  (let ((dsh-bridge-extras-markdown-byte-limit 4))
-    (should-not (dsh-bridge-extras--fontify-markdown "longer than four"))))
+  (let ((dsh-bridge-inspector-markdown-byte-limit 4))
+    (should-not (dsh-bridge--inspector-fontify-markdown "longer than four"))))
 
 
 ;;; In-flight reasoning
@@ -633,16 +633,16 @@ The id is carried as a string and no seq is ever invented."
       (insert (propertize "live\n" 'dsh-bridge-activity
                           '(inflight-thinking "live-1" . 0))))
     (goto-char (point-min))
-    (let ((selector (dsh-bridge-extras--identity-at-point)))
+    (let ((selector (dsh-bridge--inspector-identity-at-point)))
       (should (equal selector
                      '(:kind thinking :in-flight-id "live-1" :ord 0)))
-      (should (equal (dsh-bridge-extras--selector-params selector)
+      (should (equal (dsh-bridge--inspector-selector-params selector)
                      '(("kind" . "thinking")
                        ("inFlightId" . "live-1")
                        ("ord" . "0"))))
-      (should (equal (dsh-bridge-extras--activity-key selector)
+      (should (equal (dsh-bridge--inspector-activity-key selector)
                      '(inflight-thinking "live-1" . 0)))
-      (let ((path (dsh-bridge-extras--item-path "s1" 3 selector)))
+      (let ((path (dsh-bridge--inspector-item-path "s1" 3 selector)))
         (should (string-match-p "inFlightId=live-1" path))
         (should-not (string-match-p "seq=" path))))))
 
@@ -652,11 +652,11 @@ The id is carried as a string and no seq is ever invented."
     (setf (alist-get 'truncated live) t
           (alist-get 'totalBytes live) 1024)
     (with-temp-buffer
-      (dsh-bridge-extras-mode)
-      (setq dsh-bridge-extras--session "s1"
-            dsh-bridge-extras--turn 3
-            dsh-bridge-extras--selector '(:kind thinking :in-flight-id "live-1" :ord 0))
-      (dsh-bridge-extras--handle-item (cons 200 live))
+      (dsh-bridge-inspector-mode)
+      (setq dsh-bridge--inspector-session "s1"
+            dsh-bridge--inspector-turn 3
+            dsh-bridge--inspector-selector '(:kind thinking :in-flight-id "live-1" :ord 0))
+      (dsh-bridge--inspector-handle-item (cons 200 live))
       (let ((text (buffer-string)))
         (should (string-match-p "^Thinking (in progress) — step 1$" text))
         (should (string-match-p "Stream       revision 3" text))
@@ -671,20 +671,20 @@ The id is carried as a string and no seq is ever invented."
   (let ((buffer (generate-new-buffer "*test-dsh-live*")))
     (unwind-protect
         (with-current-buffer buffer
-          (dsh-bridge-extras-mode)
-          (setq dsh-bridge-extras--session "s1"
-                dsh-bridge-extras--turn 3
-                dsh-bridge-extras--selector '(:kind thinking :in-flight-id "live-1" :ord 0)
-                dsh-bridge-extras--generation 1)
-          (dsh-bridge-extras--handle-item
+          (dsh-bridge-inspector-mode)
+          (setq dsh-bridge--inspector-session "s1"
+                dsh-bridge--inspector-turn 3
+                dsh-bridge--inspector-selector '(:kind thinking :in-flight-id "live-1" :ord 0)
+                dsh-bridge--inspector-generation 1)
+          (dsh-bridge--inspector-handle-item
            (cons 200 (dsh-bridge-extras-tests--inflight-response "first")))
           ;; No request arrives without an explicit refresh.
-          (should-not dsh-bridge-extras--inflight)
+          (should-not dsh-bridge--inspector-inflight)
           (let ((requests
                  (dsh-bridge-extras-tests--with-requests
                      (lambda (_path)
                        (cons 200 (dsh-bridge-extras-tests--inflight-response "second")))
-                   (dsh-bridge-extras-refresh))))
+                   (dsh-bridge-inspector-refresh))))
             (should (= (length requests) 1))
             (should (string-match-p "inFlightId=live-1" (cadr (car requests))))
             (should (string-match-p "second" (buffer-string)))
@@ -703,43 +703,43 @@ The id is carried as a string and no seq is ever invented."
   "A committed response promotes the transient selector to seq and its
 translated ordinal.  Later refreshes keep using the committed identity."
   (with-temp-buffer
-    (dsh-bridge-extras-mode)
-    (setq dsh-bridge-extras--session "s1"
-          dsh-bridge-extras--turn 3
-          dsh-bridge-extras--selector '(:kind thinking :in-flight-id "live-1" :ord 1)
-          dsh-bridge-extras--generation 1)
-    (dsh-bridge-extras--handle-item
+    (dsh-bridge-inspector-mode)
+    (setq dsh-bridge--inspector-session "s1"
+          dsh-bridge--inspector-turn 3
+          dsh-bridge--inspector-selector '(:kind thinking :in-flight-id "live-1" :ord 1)
+          dsh-bridge--inspector-generation 1)
+    (dsh-bridge--inspector-handle-item
      (cons 200 (dsh-bridge-extras-tests--inflight-response "live")))
-    (should-not (alist-get 'seq dsh-bridge-extras--item))
+    (should-not (alist-get 'seq dsh-bridge--inspector-item))
     (dsh-bridge-extras-tests--with-requests
         (lambda (_path)
           (cons 200 (dsh-bridge-extras-tests--thinking-response "committed")))
-      (dsh-bridge-extras-refresh))
-    (should (equal dsh-bridge-extras--selector '(:kind thinking :seq 4 :ord 0)))
+      (dsh-bridge-inspector-refresh))
+    (should (equal dsh-bridge--inspector-selector '(:kind thinking :seq 4 :ord 0)))
     (let ((requests
            (dsh-bridge-extras-tests--with-requests
                (lambda (_path)
                  (cons 200 (dsh-bridge-extras-tests--thinking-response "committed")))
-             (dsh-bridge-extras-refresh))))
+             (dsh-bridge-inspector-refresh))))
       (should (string-match-p "seq=4" (cadr (car requests))))
       (should-not (string-match-p "inFlightId" (cadr (car requests)))))))
 
 (ert-deftest dsh-bridge-extras-inflight-failed-refresh-keeps-snapshot ()
   "An abandoned/failed refresh keeps the last successful live snapshot."
   (with-temp-buffer
-    (dsh-bridge-extras-mode)
-    (setq dsh-bridge-extras--session "s1"
-          dsh-bridge-extras--turn 3
-          dsh-bridge-extras--selector '(:kind thinking :in-flight-id "live-1" :ord 0)
-          dsh-bridge-extras--generation 1)
-    (dsh-bridge-extras--handle-item
+    (dsh-bridge-inspector-mode)
+    (setq dsh-bridge--inspector-session "s1"
+          dsh-bridge--inspector-turn 3
+          dsh-bridge--inspector-selector '(:kind thinking :in-flight-id "live-1" :ord 0)
+          dsh-bridge--inspector-generation 1)
+    (dsh-bridge--inspector-handle-item
      (cons 200 (dsh-bridge-extras-tests--inflight-response "kept live snapshot")))
     (dsh-bridge-extras-tests--with-requests
         (lambda (_path) (cons 409 '((error . "not visible"))))
-      (dsh-bridge-extras-refresh))
+      (dsh-bridge-inspector-refresh))
     (should (string-match-p "kept live snapshot" (buffer-string)))
     (should (string-match-p "not visible" (buffer-string)))
-    (should (equal dsh-bridge-extras--selector
+    (should (equal dsh-bridge--inspector-selector
                    '(:kind thinking :in-flight-id "live-1" :ord 0)))))
 
 (ert-deftest dsh-bridge-extras-inflight-show-in-view-finds-live-line ()
@@ -749,14 +749,14 @@ translated ordinal.  Later refreshes keep using the committed identity."
                '(("live" . (inflight-thinking "live-1" . 0))))))
     (unwind-protect
         (with-temp-buffer
-          (dsh-bridge-extras-mode)
-          (setq-local dsh-bridge-extras--session "show-live"
-                      dsh-bridge-extras--turn 3
-                      dsh-bridge-extras--selector
+          (dsh-bridge-inspector-mode)
+          (setq-local dsh-bridge--inspector-session "show-live"
+                      dsh-bridge--inspector-turn 3
+                      dsh-bridge--inspector-selector
                       '(:kind thinking :in-flight-id "live-1" :ord 0))
           (cl-letf (((symbol-function 'pop-to-buffer)
                      (lambda (buffer &rest _) (set-buffer buffer))))
-            (dsh-bridge-extras-show-in-view)))
+            (dsh-bridge-inspector-show-in-view)))
       (with-current-buffer view
         (should (= (line-number-at-pos) 1)))
       (kill-buffer view))))
@@ -782,11 +782,11 @@ so one test's completed equations cannot leak into the next."
                     (dsh-bridge--view-insert-segment
                      (list (cons 'text text) (cons 'time 1000)
                            (cons 'step 1)))))))
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-display-supported-p)
+    (cl-letf (((symbol-function 'dsh-bridge--latex-display-supported-p)
                (lambda () dsh-bridge-extras-tests--latex-support)))
       (if schedule
           (funcall insert)
-        (cl-letf (((symbol-function 'dsh-bridge-extras--latex-schedule)
+        (cl-letf (((symbol-function 'dsh-bridge--latex-schedule)
                    #'ignore))
           (funcall insert))))))
 
@@ -836,7 +836,7 @@ so one test's completed equations cannot leak into the next."
       (should (equal (overlay-get overlay 'help-echo) "\\(x\\)"))
       (should (eq (overlay-get overlay 'mouse-face) 'highlight))
       (should (eq (overlay-get overlay 'keymap)
-                  dsh-bridge-extras--latex-keymap))
+                  dsh-bridge--latex-keymap))
       (should-not (overlay-get overlay 'display))
       ;; The segment property still covers the whole inserted source.
       (should (equal (get-text-property beg 'dsh-bridge-view-segment)
@@ -866,7 +866,7 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
       (should (equal (overlay-get overlay 'display) "IMAGE"))
       (should (equal (overlay-get overlay 'help-echo) "\\(x\\)"))
       (should (eq (overlay-get overlay 'keymap)
-                  dsh-bridge-extras--latex-keymap))
+                  dsh-bridge--latex-keymap))
       (should (equal (buffer-substring-no-properties (point-min)
                                                      (point-max))
                      "before \\(x\\) after\n\n")))))
@@ -890,27 +890,27 @@ Markdown mode lists display, keymap, help-echo, and mouse-face as
         (should (= (length (delete-dups (copy-sequence ids))) 3)))
       ;; Source-only spans are never requested, so they are not registered.
       (should (gethash (plist-get (nth 3 (nth 0 spans)) :id)
-                       dsh-bridge-extras--latex-registry))
+                       dsh-bridge--latex-registry))
       (should-not (gethash (plist-get (nth 3 (nth 1 spans)) :id)
-                           dsh-bridge-extras--latex-registry))
+                           dsh-bridge--latex-registry))
       (should (gethash (plist-get (nth 3 (nth 2 spans)) :id)
-                       dsh-bridge-extras--latex-registry))))
+                       dsh-bridge--latex-registry))))
   ;; A source over the render cap is tagged but stays visible.  Widen the
   ;; scanner's span cap just enough to reach the closer of the over-cap
   ;; \(...\) body; the default span cap is smaller than the source-length
   ;; cap.
   (let ((dsh-bridge--latex-max-span
-         (+ dsh-bridge-extras--latex-max-chars 4)))
+         (+ dsh-bridge--latex-max-chars 4)))
     (with-temp-buffer
       (dsh-bridge-extras-tests--latex-fill
        (concat "\\("
-               (make-string (1+ dsh-bridge-extras--latex-max-chars) ?x)
+               (make-string (1+ dsh-bridge--latex-max-chars) ?x)
                "\\)"))
       (let ((spans (dsh-bridge-extras-tests--latex-spans)))
         (should (= (length spans) 1))
         (should-not (plist-get (nth 3 (car spans)) :renderable))
         (should-not (gethash (plist-get (nth 3 (car spans)) :id)
-                             dsh-bridge-extras--latex-registry))))))
+                             dsh-bridge--latex-registry))))))
 
 (ert-deftest dsh-bridge-extras-latex-whitespace-only-not-rendered ()
   "A whitespace-only equation is tagged as a span but not requested.
@@ -926,7 +926,7 @@ span."
       (should (equal (plist-get plist :tex) ""))
       (should-not (plist-get plist :renderable))
       (should-not (gethash (plist-get plist :id)
-                           dsh-bridge-extras--latex-registry)))))
+                           dsh-bridge--latex-registry)))))
 
 (ert-deftest dsh-bridge-extras-latex-gfm-prose-intact ()
   "Prose around a span keeps its text under GFM fontification."
@@ -939,23 +939,23 @@ span."
                    "**bold** text with \\(x\\) and `code`.\n\n"))
     (should (= (length (dsh-bridge-extras-tests--latex-spans)) 1))))
 
-(ert-deftest dsh-bridge-extras-latex-copy-source ()
+(ert-deftest dsh-bridge-extras-latex-copy-source-command ()
   "The copy command yields the full delimited span at point."
   (with-temp-buffer
     (dsh-bridge-extras-tests--latex-fill "see \\(x+1\\) here")
     (goto-char (nth 0 (car (dsh-bridge-extras-tests--latex-spans))))
     (should (eq (key-binding (kbd "C-c C-w"))
-                #'dsh-bridge-extras-latex-copy-source))
-    (dsh-bridge-extras-latex-copy-source)
+                #'dsh-bridge-latex-copy-source))
+    (dsh-bridge-latex-copy-source)
     (should (equal (current-kill 0) "\\(x+1\\)"))
     ;; Point anywhere inside the span copies it too.
     (forward-char 1)
-    (dsh-bridge-extras-latex-copy-source)
+    (dsh-bridge-latex-copy-source)
     (should (equal (current-kill 0) "\\(x+1\\)")))
   (with-temp-buffer
     (insert "plain text")
     (goto-char (point-min))
-    (should-error (dsh-bridge-extras-latex-copy-source) :type 'user-error)))
+    (should-error (dsh-bridge-latex-copy-source) :type 'user-error)))
 
 (ert-deftest dsh-bridge-extras-latex-apply-is-overlay-only ()
   "Completing a span changes only the overlay's display property."
@@ -970,7 +970,7 @@ span."
            (marker (copy-marker (1+ beg)))
            (tail (1- (point-max))))
       (goto-char tail)
-      (should (dsh-bridge-extras--latex-apply id "IMG"))
+      (should (dsh-bridge--latex-apply id "IMG"))
       (should (equal (buffer-string) text))
       (should (= (overlay-start overlay) beg))
       (should (= (overlay-end overlay) end))
@@ -978,9 +978,9 @@ span."
       (should (equal (overlay-get overlay 'help-echo) "\\(x\\)"))
       (should (= (marker-position marker) (1+ beg)))
       (should (= (point) tail))
-      (should-not (gethash id dsh-bridge-extras--latex-registry))
+      (should-not (gethash id dsh-bridge--latex-registry))
       ;; A completed span is not applied twice.
-      (should-not (dsh-bridge-extras--latex-apply id "AGAIN"))
+      (should-not (dsh-bridge--latex-apply id "AGAIN"))
       (should (equal (overlay-get overlay 'display) "IMG")))))
 
 (ert-deftest dsh-bridge-extras-latex-apply-drops-stale-spans ()
@@ -991,14 +991,14 @@ span."
                          :id)))
       (let ((inhibit-read-only t))
         (erase-buffer))
-      (should-not (dsh-bridge-extras--latex-apply id "IMG"))))
+      (should-not (dsh-bridge--latex-apply id "IMG"))))
   (let* ((buffer (generate-new-buffer " *latex stale*"))
          (id (with-current-buffer buffer
                (dsh-bridge-extras-tests--latex-fill "\\(y\\)")
                (plist-get
                 (nth 3 (car (dsh-bridge-extras-tests--latex-spans))) :id))))
     (kill-buffer buffer)
-    (should-not (dsh-bridge-extras--latex-apply id "IMG"))))
+    (should-not (dsh-bridge--latex-apply id "IMG"))))
 
 (ert-deftest dsh-bridge-extras-latex-forget-leaves-source ()
   "Forgetting a failed span leaves its source and overlay in place."
@@ -1008,12 +1008,12 @@ span."
            (beg (nth 0 span))
            (overlay (nth 2 span))
            (id (plist-get (nth 3 span) :id)))
-      (should-not (dsh-bridge-extras--latex-forget id))
+      (should-not (dsh-bridge--latex-forget id))
       (should (overlayp overlay))
       (should-not (overlay-get overlay 'display))
       (should (equal (buffer-substring-no-properties beg (1+ beg)) "\\"))
-      (should-not (gethash id dsh-bridge-extras--latex-registry))
-      (should-not (dsh-bridge-extras--latex-apply id "IMG")))))
+      (should-not (gethash id dsh-bridge--latex-registry))
+      (should-not (dsh-bridge--latex-apply id "IMG")))))
 
 (defun dsh-bridge-extras-tests--latex-turn (turn text)
   "A completed turn record for TURN containing one TEXT segment."
@@ -1033,10 +1033,10 @@ span."
     (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
            (id (plist-get (nth 3 span) :id))
            (overlay (nth 2 span)))
-      (should (gethash id dsh-bridge-extras--latex-registry))
-      (dsh-bridge-extras-latex-reap (current-buffer))
+      (should (gethash id dsh-bridge--latex-registry))
+      (dsh-bridge-latex-reap (current-buffer))
       (should-not (overlay-buffer overlay))
-      (should-not (gethash id dsh-bridge-extras--latex-registry))
+      (should-not (gethash id dsh-bridge--latex-registry))
       (should (equal (buffer-string) "\\(x\\)\n\n")))))
 
 (ert-deftest dsh-bridge-extras-latex-reap-on-kill ()
@@ -1047,10 +1047,10 @@ span."
                  (car (dsh-bridge-extras-tests--latex-spans))))
          (id (plist-get (nth 3 span) :id))
          (overlay (nth 2 span)))
-    (should (gethash id dsh-bridge-extras--latex-registry))
+    (should (gethash id dsh-bridge--latex-registry))
     (kill-buffer buffer)
     (should-not (overlay-buffer overlay))
-    (should-not (gethash id dsh-bridge-extras--latex-registry))))
+    (should-not (gethash id dsh-bridge--latex-registry))))
 
 (ert-deftest dsh-bridge-extras-latex-reap-on-turn-change ()
   "Showing a different turn reaps the replaced turn's spans."
@@ -1061,11 +1061,11 @@ span."
     (let* ((old-span (car (dsh-bridge-extras-tests--latex-spans)))
            (old-id (plist-get (nth 3 old-span) :id))
            (old-overlay (nth 2 old-span)))
-      (should (gethash old-id dsh-bridge-extras--latex-registry))
+      (should (gethash old-id dsh-bridge--latex-registry))
       (dsh-bridge--view-fill
        "s1" (dsh-bridge-extras-tests--latex-turn 2 "new \\(y\\)") nil t)
       (should-not (overlay-buffer old-overlay))
-      (should-not (gethash old-id dsh-bridge-extras--latex-registry))
+      (should-not (gethash old-id dsh-bridge--latex-registry))
       (let ((spans (dsh-bridge-extras-tests--latex-spans)))
         (should (= (length spans) 1))
         (should (equal (plist-get (nth 3 (car spans)) :tex) "y"))))))
@@ -1083,21 +1083,21 @@ span."
                      :id)))
         (should (> second first))
         (should-not (overlay-buffer first-overlay))
-        (should-not (dsh-bridge-extras--latex-apply first "OLD"))))))
+        (should-not (dsh-bridge--latex-apply first "OLD"))))))
 
 (ert-deftest dsh-bridge-extras-latex-annotate-cleans-a-new-overlay ()
   "An error after overlay creation still deletes that overlay."
-  (let ((before (hash-table-count dsh-bridge-extras--latex-registry)))
+  (let ((before (hash-table-count dsh-bridge--latex-registry)))
     (with-temp-buffer
       (insert "abcdefgh")
       (cl-letf (((symbol-function 'put-text-property)
                  (lambda (&rest _) (error "boom"))))
         (should-error
-         (dsh-bridge-extras-latex-annotate
+         (dsh-bridge-latex-annotate
           2 3 4 5 nil)))
       (should-not (overlays-in (point-min) (point-max)))
       (should-not (text-properties-at 3))
-      (should (= (hash-table-count dsh-bridge-extras--latex-registry)
+      (should (= (hash-table-count dsh-bridge--latex-registry)
                  before)))))
 
 (ert-deftest dsh-bridge-extras-latex-annotate-rejects-bad-spans ()
@@ -1105,16 +1105,16 @@ span."
   (with-temp-buffer
     (insert "abcdefgh")
     (should-error
-     (dsh-bridge-extras-latex-annotate
+     (dsh-bridge-latex-annotate
       2 4 3 5 nil)
-     :type 'dsh-bridge-extras-latex-error)
+     :type 'dsh-bridge-latex-error)
     (should (equal (buffer-string) "abcdefgh"))
     (should-not (text-properties-at 2))
     (should-not (overlays-at 2))
     ;; An out-of-range end is rejected before anything is created.
     (should-error
-     (dsh-bridge-extras-latex-annotate 2 2 100 100 nil)
-     :type 'dsh-bridge-extras-latex-error)
+     (dsh-bridge-latex-annotate 2 2 100 100 nil)
+     :type 'dsh-bridge-latex-error)
     (should-not (overlays-in (point-min) (point-max)))))
 
 (ert-deftest dsh-bridge-extras-latex-missing-companion-leaves-source ()
@@ -1141,7 +1141,7 @@ span."
 (ert-deftest dsh-bridge-extras-latex-render-failure-keeps-source ()
   "A failure to queue a render leaves the span tagged as source."
   (with-temp-buffer
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-enqueue)
+    (cl-letf (((symbol-function 'dsh-bridge--latex-enqueue)
                (lambda (&rest _) (error "enqueue boom"))))
       (dsh-bridge-extras-tests--latex-fill "\\(x\\)"))
     (should (equal (buffer-string) "\\(x\\)\n\n"))
@@ -1164,17 +1164,17 @@ span."
 
 (defun dsh-bridge-extras-tests--latex-reset ()
   "Reset the render queue, in-flight batch, warnings, and cache."
-  (when (timerp dsh-bridge-extras--latex-timer)
-    (cancel-timer dsh-bridge-extras--latex-timer))
-  (setq dsh-bridge-extras--latex-queue nil
-        dsh-bridge-extras--latex-queue-bytes 0
-        dsh-bridge-extras--latex-timer nil
-        dsh-bridge-extras--latex-inflight nil
-        dsh-bridge-extras--latex-warned nil
-        dsh-bridge-extras--latex-cache-bytes-used 0
-        dsh-bridge-extras--latex-image-cache-bytes-used 0)
-  (clrhash dsh-bridge-extras--latex-cache)
-  (clrhash dsh-bridge-extras--latex-image-cache))
+  (when (timerp dsh-bridge--latex-timer)
+    (cancel-timer dsh-bridge--latex-timer))
+  (setq dsh-bridge--latex-queue nil
+        dsh-bridge--latex-queue-bytes 0
+        dsh-bridge--latex-timer nil
+        dsh-bridge--latex-inflight nil
+        dsh-bridge--latex-warned nil
+        dsh-bridge--latex-cache-bytes-used 0
+        dsh-bridge--latex-image-cache-bytes-used 0)
+  (clrhash dsh-bridge--latex-cache)
+  (clrhash dsh-bridge--latex-image-cache))
 
 (defun dsh-bridge-extras-tests--latex-response (request-ids &optional svg)
   "Maybe build the JSON body for a successful reply to REQUEST-IDS."
@@ -1198,21 +1198,21 @@ span."
                (lambda (delay _repeat function)
                  (setq scheduled (cons delay function))
                  (timer-create)))
-              ((symbol-function 'dsh-bridge-extras--latex-post)
+              ((symbol-function 'dsh-bridge--latex-post)
                (lambda (payload _timeout callback)
                  (push (cons payload callback) posts))))
       (with-temp-buffer
         (dsh-bridge-extras-tests--latex-fill
          "a \\(x\\) b \\(x\\) c \\(y\\)" t)
-        (should (= (length dsh-bridge-extras--latex-queue) 3))
-        (should (= (car scheduled) dsh-bridge-extras--latex-batch-delay))
+        (should (= (length dsh-bridge--latex-queue) 3))
+        (should (= (car scheduled) dsh-bridge--latex-batch-delay))
         (should (functionp (cdr scheduled)))
-        (dsh-bridge-extras--latex-flush)
+        (dsh-bridge--latex-flush)
         (should (= (length posts) 1))
         (let* ((payload (car (car posts)))
                (callback (cdr (car posts)))
                (items (alist-get 'items payload))
-               (map (nth 4 dsh-bridge-extras--latex-inflight)))
+               (map (nth 4 dsh-bridge--latex-inflight)))
           (should (= (length items) 2))
           (should (equal (mapcar (lambda (item) (alist-get 'tex item)) items)
                          '("x" "y")))
@@ -1222,11 +1222,11 @@ span."
           (funcall callback 200
                    (dsh-bridge-extras-tests--latex-response
                     (dsh-bridge-extras-tests--latex-ids payload)))
-          (should-not dsh-bridge-extras--latex-inflight)
-          (should (equal (plist-get (dsh-bridge-extras--latex-cached "x" nil)
+          (should-not dsh-bridge--latex-inflight)
+          (should (equal (plist-get (dsh-bridge--latex-cached "x" nil)
                                     :svg)
                          "<svg/>"))
-          (should (dsh-bridge-extras--latex-cached "y" nil)))))))
+          (should (dsh-bridge--latex-cached "y" nil)))))))
 
 (ert-deftest dsh-bridge-extras-latex-one-batch-in-flight ()
   "New work waits for the batch on the wire, then schedules itself."
@@ -1236,12 +1236,12 @@ span."
                (lambda (_delay _repeat function)
                  (setq scheduled function)
                  (timer-create)))
-              ((symbol-function 'dsh-bridge-extras--latex-post)
+              ((symbol-function 'dsh-bridge--latex-post)
                (lambda (payload _timeout callback)
                  (push (cons payload callback) posts))))
       (with-temp-buffer
         (dsh-bridge-extras-tests--latex-fill "\\(x\\)" t)
-        (dsh-bridge-extras--latex-flush)
+        (dsh-bridge--latex-flush)
         (should (= (length posts) 1))
         (setq scheduled nil)
         ;; Keep the second span alive while the first batch settles: a
@@ -1249,7 +1249,7 @@ span."
         (with-temp-buffer
           (dsh-bridge-extras-tests--latex-fill "\\(y\\)" t t)
           (should-not scheduled)
-          (should (= (length dsh-bridge-extras--latex-queue) 1))
+          (should (= (length dsh-bridge--latex-queue) 1))
           (funcall (cdr (car posts)) 200
                    (dsh-bridge-extras-tests--latex-response
                     (dsh-bridge-extras-tests--latex-ids (car (car posts)))))
@@ -1263,19 +1263,19 @@ span."
   (let ((warnings nil))
     (cl-letf (((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
-      (let ((dsh-bridge-extras--latex-max-pending 2))
-        (dsh-bridge-extras--latex-enqueue "a" nil 1)
-        (dsh-bridge-extras--latex-enqueue "b" nil 2)
-        (dsh-bridge-extras--latex-enqueue "c" nil 3)
-        (should (= (length dsh-bridge-extras--latex-queue) 2))
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
+      (let ((dsh-bridge--latex-max-pending 2))
+        (dsh-bridge--latex-enqueue "a" nil 1)
+        (dsh-bridge--latex-enqueue "b" nil 2)
+        (dsh-bridge--latex-enqueue "c" nil 3)
+        (should (= (length dsh-bridge--latex-queue) 2))
         (should (= (length warnings) 1)))
       (dsh-bridge-extras-tests--latex-reset)
-      (let ((dsh-bridge-extras--latex-max-pending-bytes 3))
-        (dsh-bridge-extras--latex-enqueue "aa" nil 1)
-        (dsh-bridge-extras--latex-enqueue "bb" nil 2)
-        (should (= (length dsh-bridge-extras--latex-queue) 1))
-        (should (= dsh-bridge-extras--latex-queue-bytes 2))))))
+      (let ((dsh-bridge--latex-max-pending-bytes 3))
+        (dsh-bridge--latex-enqueue "aa" nil 1)
+        (dsh-bridge--latex-enqueue "bb" nil 2)
+        (should (= (length dsh-bridge--latex-queue) 1))
+        (should (= dsh-bridge--latex-queue-bytes 2))))))
 
 (ert-deftest dsh-bridge-extras-latex-settle-caches-and-ignores-noise ()
   "Only requested, well-formed successes are cached; junk is ignored."
@@ -1283,41 +1283,41 @@ span."
   (let ((warnings nil))
     (cl-letf (((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
-      (setq dsh-bridge-extras--latex-inflight
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
+      (setq dsh-bridge--latex-inflight
             (list 7 (float-time) 1 nil
                   (list (cons 10 (cons (cons "x" nil) (list 1 3))))))
-      (dsh-bridge-extras--latex-settle
+      (dsh-bridge--latex-settle
        7 200
        (json-encode
         '((items . (((id . 10) (ok . t) (svg . "<svg/>") (viewBox . (0 0 1 1)))
                     ((id . 10) (ok . t) (svg . "<svg/>") (viewBox . (0 0 1 1)))
                     ((id . 99) (ok . t) (svg . "<svg/>") (viewBox . (0 0 1 1))))))))
-      (should (dsh-bridge-extras--latex-cached "x" nil))
-      (should-not (dsh-bridge-extras--latex-cached "y" nil))
+      (should (dsh-bridge--latex-cached "x" nil))
+      (should-not (dsh-bridge--latex-cached "y" nil))
       ;; A requested ID missing from the reply is left source-only.
       (dsh-bridge-extras-tests--latex-reset)
-      (setq dsh-bridge-extras--latex-inflight
+      (setq dsh-bridge--latex-inflight
             (list 9 (float-time) 1 nil
                   (list (cons 10 (cons (cons "z" nil) (list 1))))))
-      (dsh-bridge-extras--latex-settle
+      (dsh-bridge--latex-settle
        9 200
        (json-encode '((items . (((id . 99) (ok . t) (svg . "<svg/>")
                                  (viewBox . (0 0 1 1))))))))
-      (should-not (dsh-bridge-extras--latex-cached "z" nil))
+      (should-not (dsh-bridge--latex-cached "z" nil))
       (should-not warnings)
-      (should-not dsh-bridge-extras--latex-inflight))))
+      (should-not dsh-bridge--latex-inflight))))
 
 (ert-deftest dsh-bridge-extras-latex-payload-uses-json-booleans ()
   "Inline and display math reach the host as JSON booleans."
   (dsh-bridge-extras-tests--latex-reset)
   (let ((posts nil))
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-post)
+    (cl-letf (((symbol-function 'dsh-bridge--latex-post)
                (lambda (payload _timeout _callback) (push payload posts)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
       (with-temp-buffer
         (dsh-bridge-extras-tests--latex-fill "\\(x\\) and\n\\[y\\]")
-        (dsh-bridge-extras--latex-flush)
+        (dsh-bridge--latex-flush)
         (should (= (length posts) 1))
         (let ((encoded (json-encode (car posts))))
           (should (string-match-p "\"display\":false" encoded))
@@ -1327,15 +1327,15 @@ span."
   "A cached equation is not requested again after a rebuild."
   (dsh-bridge-extras-tests--latex-reset)
   (let ((posts 0))
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-post)
+    (cl-letf (((symbol-function 'dsh-bridge--latex-post)
                (lambda (&rest _) (cl-incf posts)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
-      (dsh-bridge-extras--latex-cache-put (cons "x" nil) "<svg/>" '(0 0 1 1))
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
+      (dsh-bridge--latex-cache-put (cons "x" nil) "<svg/>" '(0 0 1 1))
       (with-temp-buffer
         (dsh-bridge-extras-tests--latex-fill "\\(x\\)" nil t)
-        (dsh-bridge-extras--latex-flush)
+        (dsh-bridge--latex-flush)
         (should (= posts 0))
-        (should-not dsh-bridge-extras--latex-queue)))))
+        (should-not dsh-bridge--latex-queue)))))
 
 (ert-deftest dsh-bridge-extras-latex-settle-rejects-bad-bodies ()
   "A malformed or ill-typed body warns once and caches nothing."
@@ -1343,16 +1343,16 @@ span."
   (let ((warnings nil))
     (cl-letf (((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
       (dolist (body '("{not json"
                       "{\"items\": [{\"id\": 10, \"ok\": true}]}"
                       "{\"items\": [{\"id\": \"ten\", \"ok\": true}]}"))
-        (setq dsh-bridge-extras--latex-inflight
+        (setq dsh-bridge--latex-inflight
               (list 8 (float-time) 1 nil
                     (list (cons 10 (cons (cons "x" nil) (list 1))))))
-        (dsh-bridge-extras--latex-settle 8 200 body)
-        (should-not dsh-bridge-extras--latex-inflight)
-        (should-not (plist-get (dsh-bridge-extras--latex-cached "x" nil) :svg)))
+        (dsh-bridge--latex-settle 8 200 body)
+        (should-not dsh-bridge--latex-inflight)
+        (should-not (plist-get (dsh-bridge--latex-cached "x" nil) :svg)))
       (should (= (length warnings) 1)))))
 
 (ert-deftest dsh-bridge-extras-latex-settle-ignores-duplicate-ids ()
@@ -1361,16 +1361,16 @@ span."
   (let ((warnings nil))
     (cl-letf (((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
-      (setq dsh-bridge-extras--latex-inflight
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
+      (setq dsh-bridge--latex-inflight
             (list 11 (float-time) 1 nil
                   (list (cons 1 (cons (cons "x" nil) (list 1))))))
-      (dsh-bridge-extras--latex-settle
+      (dsh-bridge--latex-settle
        11 200
        (json-encode
         '((items . (((id . 1) (ok . t) (svg . "<first/>") (viewBox . (0 0 1 1)))
                     ((id . 1) (ok . t) (svg . "<second/>") (viewBox . (0 0 1 1))))))))
-      (should (equal (plist-get (dsh-bridge-extras--latex-cached "x" nil) :svg)
+      (should (equal (plist-get (dsh-bridge--latex-cached "x" nil) :svg)
                      "<first/>"))
       (should-not warnings))))
 
@@ -1380,32 +1380,32 @@ span."
   (let ((warnings nil))
     (cl-letf (((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
       ;; The body bound is checked before any JSON parsing.
-      (setq dsh-bridge-extras--latex-inflight
+      (setq dsh-bridge--latex-inflight
             (list 12 (float-time) 1 nil
                   (list (cons 1 (cons (cons "huge" nil) (list 1))))))
-      (dsh-bridge-extras--latex-settle
+      (dsh-bridge--latex-settle
        12 200
-       (make-string (1+ dsh-bridge-extras--latex-max-response-bytes) ?x))
-      (should-not (dsh-bridge-extras--latex-cached "huge" nil))
+       (make-string (1+ dsh-bridge--latex-max-response-bytes) ?x))
+      (should-not (dsh-bridge--latex-cached "huge" nil))
       (should (= (length warnings) 1)))
     (dsh-bridge-extras-tests--latex-reset)
     (setq warnings nil)
     (cl-letf (((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
-      (setq dsh-bridge-extras--latex-inflight
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
+      (setq dsh-bridge--latex-inflight
             (list 13 (float-time) 1 nil
                   (list (cons 1 (cons (cons "big" nil) (list 1))))))
-      (dsh-bridge-extras--latex-settle
+      (dsh-bridge--latex-settle
        13 200
        (json-encode
         `((items . (((id . 1) (ok . t)
                      (svg . ,(make-string
-                              (1+ dsh-bridge-extras--latex-max-svg-bytes) ?x))
+                              (1+ dsh-bridge--latex-max-svg-bytes) ?x))
                      (viewBox . (0 0 1 1))))))))
-      (should-not (dsh-bridge-extras--latex-cached "big" nil))
+      (should-not (dsh-bridge--latex-cached "big" nil))
       (should (= (length warnings) 1)))))
 
 (ert-deftest dsh-bridge-extras-latex-post-settles-once ()
@@ -1423,7 +1423,7 @@ span."
                    (lambda (_delay _repeat function)
                      (setq timeout-fn function)
                      (timer-create))))
-          (dsh-bridge-extras--latex-post
+          (dsh-bridge--latex-post
            '((items . nil)) 8
            (lambda (status body) (push (cons status body) settles)))
           (should-not settles)
@@ -1457,7 +1457,7 @@ span."
                      (lambda (&rest _) (timer-create)))
                     ((symbol-function 'dsh-bridge--note-request-failure)
                      (lambda () (cl-incf noted))))
-            (dsh-bridge-extras--latex-post
+            (dsh-bridge--latex-post
              '((items . nil)) 8
              (lambda (s _body) (push s settles)))
             (with-current-buffer buffer
@@ -1476,32 +1476,32 @@ span."
                (lambda (_delay _repeat function)
                  (setq retry-fn function)
                  (timer-create)))
-              ((symbol-function 'dsh-bridge-extras--latex-post)
+              ((symbol-function 'dsh-bridge--latex-post)
                (lambda (&rest _) (cl-incf posts)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore)
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore)
               ((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings))))
-      (setq dsh-bridge-extras--latex-inflight (list 1 (float-time) 1 nil nil))
-      (dsh-bridge-extras--latex-settle 1 429 nil)
-      (should (= (nth 2 dsh-bridge-extras--latex-inflight) 2))
+      (setq dsh-bridge--latex-inflight (list 1 (float-time) 1 nil nil))
+      (dsh-bridge--latex-settle 1 429 nil)
+      (should (= (nth 2 dsh-bridge--latex-inflight) 2))
       (funcall retry-fn)
       (should (= posts 1))
-      (dsh-bridge-extras--latex-settle 1 429 nil)
+      (dsh-bridge--latex-settle 1 429 nil)
       (funcall retry-fn)
       (should (= posts 2))
-      (dsh-bridge-extras--latex-settle 1 429 nil)
-      (should-not dsh-bridge-extras--latex-inflight)
+      (dsh-bridge--latex-settle 1 429 nil)
+      (should-not dsh-bridge--latex-inflight)
       (should (= (length warnings) 1))
       ;; A batch whose deadline has already passed is not retried.
       (dsh-bridge-extras-tests--latex-reset)
       (setq warnings nil)
-      (let ((dsh-bridge-extras-latex-timeout 0.1))
-        (setq dsh-bridge-extras--latex-inflight
+      (let ((dsh-bridge-latex-timeout 0.1))
+        (setq dsh-bridge--latex-inflight
               (list 2 (- (float-time) 1) 1 nil nil))
-        (dsh-bridge-extras--latex-settle 2 429 nil)
+        (dsh-bridge--latex-settle 2 429 nil)
         ;; The deadline is checked when the backoff timer fires.
         (funcall retry-fn)
-        (should-not dsh-bridge-extras--latex-inflight)
+        (should-not dsh-bridge--latex-inflight)
         (should (= (length warnings) 1))
         (should (= posts 2))))))
 
@@ -1511,26 +1511,26 @@ span."
   (let ((warnings nil))
     (cl-letf (((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings))))
-      (dsh-bridge-extras--latex-warn-once "first")
-      (dsh-bridge-extras--latex-warn-once "second")
+      (dsh-bridge--latex-warn-once "first")
+      (dsh-bridge--latex-warn-once "second")
       (should (= (length warnings) 1)))))
 
 (ert-deftest dsh-bridge-extras-latex-cache-evicts ()
   "The cache honors its count and byte bounds and evicts the oldest."
   (dsh-bridge-extras-tests--latex-reset)
-  (let ((dsh-bridge-extras-latex-cache-size 2)
-        (dsh-bridge-extras-latex-cache-bytes 1000))
-    (dsh-bridge-extras--latex-cache-put (cons "a" nil) "<a/>" '(0 0 1 1))
-    (dsh-bridge-extras--latex-cache-put (cons "b" nil) "<b/>" '(0 0 1 1))
-    (dsh-bridge-extras--latex-cache-put (cons "c" nil) "<c/>" '(0 0 1 1))
-    (should (= (hash-table-count dsh-bridge-extras--latex-cache) 2))
-    (should-not (dsh-bridge-extras--latex-cached "a" nil))
-    (should (dsh-bridge-extras--latex-cached "c" nil)))
+  (let ((dsh-bridge-latex-cache-size 2)
+        (dsh-bridge-latex-cache-bytes 1000))
+    (dsh-bridge--latex-cache-put (cons "a" nil) "<a/>" '(0 0 1 1))
+    (dsh-bridge--latex-cache-put (cons "b" nil) "<b/>" '(0 0 1 1))
+    (dsh-bridge--latex-cache-put (cons "c" nil) "<c/>" '(0 0 1 1))
+    (should (= (hash-table-count dsh-bridge--latex-cache) 2))
+    (should-not (dsh-bridge--latex-cached "a" nil))
+    (should (dsh-bridge--latex-cached "c" nil)))
   (dsh-bridge-extras-tests--latex-reset)
-  (let ((dsh-bridge-extras-latex-cache-bytes 5))
-    (dsh-bridge-extras--latex-cache-put (cons "big" nil) "<big/>" '(0 0 1 1))
-    (should-not (dsh-bridge-extras--latex-cached "big" nil))
-    (should (= dsh-bridge-extras--latex-cache-bytes-used 0))))
+  (let ((dsh-bridge-latex-cache-bytes 5))
+    (dsh-bridge--latex-cache-put (cons "big" nil) "<big/>" '(0 0 1 1))
+    (should-not (dsh-bridge--latex-cached "big" nil))
+    (should (= dsh-bridge--latex-cache-bytes-used 0))))
 
 (ert-deftest dsh-bridge-extras-latex-rebuild-prunes-pending ()
   "Killing a view drops its queued equations instead of sending them."
@@ -1540,10 +1540,10 @@ span."
         (progn
           (with-current-buffer buffer
             (dsh-bridge-extras-tests--latex-fill "a \\(x\\) b \\(y\\)")
-            (should (= (length dsh-bridge-extras--latex-queue) 2)))
+            (should (= (length dsh-bridge--latex-queue) 2)))
           (kill-buffer buffer)
-          (should-not dsh-bridge-extras--latex-queue)
-          (should (= dsh-bridge-extras--latex-queue-bytes 0)))
+          (should-not dsh-bridge--latex-queue)
+          (should (= dsh-bridge--latex-queue-bytes 0)))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
 (ert-deftest dsh-bridge-extras-latex-batch-is-capped ()
@@ -1552,18 +1552,18 @@ span."
   (let ((posts nil) (texts nil))
     (dotimes (index 51)
       (push (format "\\(x_{%d}\\)" index) texts))
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-post)
+    (cl-letf (((symbol-function 'dsh-bridge--latex-post)
                (lambda (payload _timeout callback)
                  (push (cons payload callback) posts)))
-              ((symbol-function 'dsh-bridge-extras--latex-schedule) #'ignore))
+              ((symbol-function 'dsh-bridge--latex-schedule) #'ignore))
       (with-temp-buffer
         (dsh-bridge-extras-tests--latex-fill
          (mapconcat #'identity (nreverse texts) " "))
-        (should (= (length dsh-bridge-extras--latex-queue) 51))
-        (dsh-bridge-extras--latex-flush)
+        (should (= (length dsh-bridge--latex-queue) 51))
+        (dsh-bridge--latex-flush)
         (should (= (length posts) 1))
         (should (= (length (alist-get 'items (car (car posts)))) 50))
-        (should (= (length dsh-bridge-extras--latex-queue) 1))))))
+        (should (= (length dsh-bridge--latex-queue) 1))))))
 
 (defconst dsh-bridge-extras-tests--latex-svg
   (concat "<svg xmlns=\"http://www.w3.org/2000/svg\""
@@ -1579,58 +1579,58 @@ span."
 
 (ert-deftest dsh-bridge-extras-latex-image-size-and-ascent ()
   "Sizing rounds to whole pixels; ascent is inline geometry or centre."
-  (should (equal (dsh-bridge-extras--latex-image-size
+  (should (equal (dsh-bridge--latex-image-size
                   '(0 -833.9 3845.1 915.9) 16)
                  (cons 62 15)))
-  (should-not (dsh-bridge-extras--latex-image-size '(0 0 0 10) 16))
-  (should-not (dsh-bridge-extras--latex-image-size '(0 0 10 10) 0))
-  (should-not (dsh-bridge-extras--latex-image-size
+  (should-not (dsh-bridge--latex-image-size '(0 0 0 10) 16))
+  (should-not (dsh-bridge--latex-image-size '(0 0 10 10) 0))
+  (should-not (dsh-bridge--latex-image-size
                '(0 0 1000000 10) 16))
-  (should (= (dsh-bridge-extras--latex-image-ascent '(0 -10 1000 100) nil) 10))
-  (should (eq (dsh-bridge-extras--latex-image-ascent '(0 -10 1000 100) t)
+  (should (= (dsh-bridge--latex-image-ascent '(0 -10 1000 100) nil) 10))
+  (should (eq (dsh-bridge--latex-image-ascent '(0 -10 1000 100) t)
               'center))
-  (should (= (dsh-bridge-extras--latex-image-ascent '(0 -30 1000 20) nil) 100))
-  (should (= (dsh-bridge-extras--latex-image-ascent '(0 10 1000 20) nil) 0)))
+  (should (= (dsh-bridge--latex-image-ascent '(0 -30 1000 20) nil) 100))
+  (should (= (dsh-bridge--latex-image-ascent '(0 10 1000 20) nil) 0)))
 
 (ert-deftest dsh-bridge-extras-latex-svg-validation ()
   "The client rejects markup outside the sanitized SVG vocabulary."
   (let ((valid dsh-bridge-extras-tests--latex-svg))
-    (should (dsh-bridge-extras--latex-svg-valid-p valid))
-    (should (dsh-bridge-extras--latex-svg-valid-p
+    (should (dsh-bridge--latex-svg-valid-p valid))
+    (should (dsh-bridge--latex-svg-valid-p
              (dsh-bridge-extras-tests--latex-svg-with
               "<text>url(x) javascript: nope</text>")))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  (concat "<!DOCTYPE svg>" valid)))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  (concat "<?xml-stylesheet href=\"x\"?>" valid)))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  (dsh-bridge-extras-tests--latex-svg-with
                   "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  (dsh-bridge-extras-tests--latex-svg-with "<script>x</script>")))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  (dsh-bridge-extras-tests--latex-svg-with
                   "<path d=\"M0 0\" onload=\"x\"/>")))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  (dsh-bridge-extras-tests--latex-svg-with
                   "<g style=\"fill:red\"/>")))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  (dsh-bridge-extras-tests--latex-svg-with
                   "<use xlink:href=\"http://example.invalid/x\"/>"
                   " xmlns:xlink=\"http://www.w3.org/1999/xlink\"")))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  "<svg xmlns=\"http://www.w3.org/2000/svg\"><g/></svg>"))
-    (should-not (dsh-bridge-extras--latex-svg-valid-p
+    (should-not (dsh-bridge--latex-svg-valid-p
                  "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 0 10\"><g/></svg>"))
     (when (fboundp 'libxml-parse-xml-region)
-      (should-not (dsh-bridge-extras--latex-svg-valid-p
+      (should-not (dsh-bridge--latex-svg-valid-p
                    (dsh-bridge-extras-tests--latex-svg-with
                     "<g><path d=\"M0 0\"/></svg>"))))))
 
 (ert-deftest dsh-bridge-extras-latex-prepares-svg ()
   "Preparation sets the root size and recolours currentColor only."
   (let ((prepared
-         (dsh-bridge-extras--latex-prepare-svg
+         (dsh-bridge--latex-prepare-svg
           (dsh-bridge-extras-tests--latex-svg-with
            "<path d=\"M0 0\" fill=\"red\"/><rect fill=\"currentColor\"/>")
           32 4 "#123456")))
@@ -1640,13 +1640,13 @@ span."
     (should (string-match-p "fill=\"red\"" prepared))
     (should-not (string-match-p "fill=\"currentColor\"" prepared))
     (let ((literal
-           (dsh-bridge-extras--latex-prepare-svg
+           (dsh-bridge--latex-prepare-svg
             (dsh-bridge-extras-tests--latex-svg-with
              "<text>currentColor</text>")
             8 2 "black")))
       (should (string-match-p ">currentColor<" literal)))
     (let ((resized
-           (dsh-bridge-extras--latex-prepare-svg
+           (dsh-bridge--latex-prepare-svg
             (dsh-bridge-extras-tests--latex-svg-with "" " width=\"100\" height=\"200\"")
             7 9 "black")))
       (should (string-match-p "width=\"7\"" resized))
@@ -1657,15 +1657,15 @@ span."
   "A valid SVG becomes one SVG image with size and ascent."
   (skip-unless (image-type-available-p 'svg))
   (dsh-bridge-extras-tests--latex-reset)
-  (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+  (cl-letf (((symbol-function 'dsh-bridge--latex-em-px)
              (lambda (_buffer) 16))
-            ((symbol-function 'dsh-bridge-extras--latex-foreground)
+            ((symbol-function 'dsh-bridge--latex-foreground)
              (lambda (_buffer) "black")))
     (with-temp-buffer
-      (let ((inline (dsh-bridge-extras--latex-create-image
+      (let ((inline (dsh-bridge--latex-create-image
                      dsh-bridge-extras-tests--latex-svg
                      '(0 -10 1000 100) nil (current-buffer)))
-            (display (dsh-bridge-extras--latex-create-image
+            (display (dsh-bridge--latex-create-image
                       dsh-bridge-extras-tests--latex-svg
                       '(0 -10 1000 100) t (current-buffer))))
         (should (imagep inline))
@@ -1681,19 +1681,19 @@ span."
   "A span whose equation is already cached is completed by annotation."
   (skip-unless (image-type-available-p 'svg))
   (dsh-bridge-extras-tests--latex-reset)
-  (dsh-bridge-extras--latex-cache-put
+  (dsh-bridge--latex-cache-put
    (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
   (with-temp-buffer
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+    (cl-letf (((symbol-function 'dsh-bridge--latex-em-px)
                (lambda (_buffer) 16))
-              ((symbol-function 'dsh-bridge-extras--latex-foreground)
+              ((symbol-function 'dsh-bridge--latex-foreground)
                (lambda (_buffer) "black")))
       (dsh-bridge-extras-tests--latex-fill "a \\(x\\) b" nil t))
     (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
            (overlay (nth 2 span))
            (id (plist-get (nth 3 span) :id)))
       (should (imagep (overlay-get overlay 'display)))
-      (should-not (gethash id dsh-bridge-extras--latex-registry))
+      (should-not (gethash id dsh-bridge--latex-registry))
       (should (equal (buffer-substring-no-properties (point-min) (point-max))
                      "a \\(x\\) b\n\n")))))
 
@@ -1702,18 +1702,18 @@ span."
   (skip-unless (image-type-available-p 'svg))
   (dsh-bridge-extras-tests--latex-reset)
   (let ((posts nil))
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+    (cl-letf (((symbol-function 'dsh-bridge--latex-em-px)
                (lambda (_buffer) 16))
-              ((symbol-function 'dsh-bridge-extras--latex-foreground)
+              ((symbol-function 'dsh-bridge--latex-foreground)
                (lambda (_buffer) "black"))
-              ((symbol-function 'dsh-bridge-extras--latex-display-supported-p)
+              ((symbol-function 'dsh-bridge--latex-display-supported-p)
                (lambda () t))
-              ((symbol-function 'dsh-bridge-extras--latex-post)
+              ((symbol-function 'dsh-bridge--latex-post)
                (lambda (payload _timeout callback)
                  (push (cons payload callback) posts))))
       (with-temp-buffer
         (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
-        (dsh-bridge-extras--latex-flush)
+        (dsh-bridge--latex-flush)
         (should (= (length posts) 1))
         (let* ((payload (car (car posts)))
                (callback (cdr (car posts)))
@@ -1729,7 +1729,7 @@ span."
                  (overlay (nth 2 span))
                  (id (plist-get (nth 3 span) :id)))
             (should (imagep (overlay-get overlay 'display)))
-            (should-not (gethash id dsh-bridge-extras--latex-registry))))))))
+            (should-not (gethash id dsh-bridge--latex-registry))))))))
 
 (ert-deftest dsh-bridge-extras-latex-stale-result-keeps-no-image ()
   "A reply for a killed view caches but attaches nothing."
@@ -1738,16 +1738,16 @@ span."
   (let ((posts nil)
         (buffer (generate-new-buffer " *latex stale*")))
     (unwind-protect
-        (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+        (cl-letf (((symbol-function 'dsh-bridge--latex-em-px)
                    (lambda (_buffer) 16))
-                  ((symbol-function 'dsh-bridge-extras--latex-foreground)
+                  ((symbol-function 'dsh-bridge--latex-foreground)
                    (lambda (_buffer) "black"))
-                  ((symbol-function 'dsh-bridge-extras--latex-post)
+                  ((symbol-function 'dsh-bridge--latex-post)
                    (lambda (payload _timeout callback)
                      (push (cons payload callback) posts))))
           (with-current-buffer buffer
             (dsh-bridge-extras-tests--latex-fill "\\(x\\)" nil t))
-          (dsh-bridge-extras--latex-flush)
+          (dsh-bridge--latex-flush)
           (let* ((payload (car (car posts)))
                  (callback (cdr (car posts)))
                  (request-id (alist-get
@@ -1759,9 +1759,9 @@ span."
                       `((items . (((id . ,request-id) (ok . t)
                                    (svg . ,dsh-bridge-extras-tests--latex-svg)
                                    (viewBox . (0 -10 1000 100))))))))
-            (should (plist-get (dsh-bridge-extras--latex-cached "x" nil)
+            (should (plist-get (dsh-bridge--latex-cached "x" nil)
                                :svg))
-            (should (= (hash-table-count dsh-bridge-extras--latex-registry)
+            (should (= (hash-table-count dsh-bridge--latex-registry)
                        0))))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
@@ -1770,17 +1770,17 @@ span."
   (skip-unless (image-type-available-p 'svg))
   (dsh-bridge-extras-tests--latex-reset)
   (let ((em 16) (foreground "black"))
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+    (cl-letf (((symbol-function 'dsh-bridge--latex-em-px)
                (lambda (_buffer) em))
-              ((symbol-function 'dsh-bridge-extras--latex-foreground)
+              ((symbol-function 'dsh-bridge--latex-foreground)
                (lambda (_buffer) foreground)))
-      (dsh-bridge-extras--latex-cache-put
+      (dsh-bridge--latex-cache-put
        (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
       (with-temp-buffer
-        (let ((first (dsh-bridge-extras--latex-image-for
+        (let ((first (dsh-bridge--latex-image-for
                       "x" nil (current-buffer))))
           (setq foreground "white")
-          (let ((second (dsh-bridge-extras--latex-image-for
+          (let ((second (dsh-bridge--latex-image-for
                          "x" nil (current-buffer))))
             (should (imagep first))
             (should-not (eq first second))
@@ -1789,7 +1789,7 @@ span."
             (should (string-match-p "fill=\"white\""
                                     (image-property second :data))))
           (setq foreground "black" em 24)
-          (should-not (eq (dsh-bridge-extras--latex-image-for
+          (should-not (eq (dsh-bridge--latex-image-for
                            "x" nil (current-buffer))
                           first)))))))
 
@@ -1797,16 +1797,16 @@ span."
   "A repeated lookup returns the image, not its bookkeeping plist."
   (skip-unless (image-type-available-p 'svg))
   (dsh-bridge-extras-tests--latex-reset)
-  (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+  (cl-letf (((symbol-function 'dsh-bridge--latex-em-px)
              (lambda (_buffer) 16))
-            ((symbol-function 'dsh-bridge-extras--latex-foreground)
+            ((symbol-function 'dsh-bridge--latex-foreground)
              (lambda (_buffer) "black")))
-    (dsh-bridge-extras--latex-cache-put
+    (dsh-bridge--latex-cache-put
      (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
     (with-temp-buffer
-      (let ((first (dsh-bridge-extras--latex-image-for
+      (let ((first (dsh-bridge--latex-image-for
                     "x" nil (current-buffer)))
-            (second (dsh-bridge-extras--latex-image-for
+            (second (dsh-bridge--latex-image-for
                      "x" nil (current-buffer))))
         (should (imagep first))
         (should (imagep second))
@@ -1816,15 +1816,15 @@ span."
   "The user scale is applied once, in the rewritten root size."
   (skip-unless (image-type-available-p 'svg))
   (dsh-bridge-extras-tests--latex-reset)
-  (let ((dsh-bridge-extras-latex-scale 2.0))
-    (cl-letf (((symbol-function 'dsh-bridge-extras--latex-em-px)
+  (let ((dsh-bridge-latex-scale 2.0))
+    (cl-letf (((symbol-function 'dsh-bridge--latex-em-px)
                (lambda (_buffer) 16))
-              ((symbol-function 'dsh-bridge-extras--latex-foreground)
+              ((symbol-function 'dsh-bridge--latex-foreground)
                (lambda (_buffer) "black")))
-      (dsh-bridge-extras--latex-cache-put
+      (dsh-bridge--latex-cache-put
        (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
       (with-temp-buffer
-        (let ((image (dsh-bridge-extras--latex-image-for
+        (let ((image (dsh-bridge--latex-image-for
                       "x" nil (current-buffer))))
           (should (imagep image))
           (should (string-match-p "width=\"32\""
@@ -1835,49 +1835,49 @@ span."
 (ert-deftest dsh-bridge-extras-latex-image-cache-evicts ()
   "The image cache honours its count and byte bounds."
   (dsh-bridge-extras-tests--latex-reset)
-  (let ((dsh-bridge-extras-latex-cache-size 1)
-        (dsh-bridge-extras-latex-cache-bytes (* 1024 1024)))
-    (dsh-bridge-extras--latex-image-cache-put
+  (let ((dsh-bridge-latex-cache-size 1)
+        (dsh-bridge-latex-cache-bytes (* 1024 1024)))
+    (dsh-bridge--latex-image-cache-put
      (list "a" nil 16 "black") 'a 10 10)
-    (dsh-bridge-extras--latex-image-cache-put
+    (dsh-bridge--latex-image-cache-put
      (list "b" nil 16 "black") 'b 10 10)
-    (should (= (hash-table-count dsh-bridge-extras--latex-image-cache) 1))
+    (should (= (hash-table-count dsh-bridge--latex-image-cache) 1))
     (should-not (gethash (list "a" nil 16 "black")
-                         dsh-bridge-extras--latex-image-cache))
+                         dsh-bridge--latex-image-cache))
     (should (eq (plist-get (gethash (list "b" nil 16 "black")
-                                    dsh-bridge-extras--latex-image-cache)
+                                    dsh-bridge--latex-image-cache)
                            :image)
                 'b)))
   (dsh-bridge-extras-tests--latex-reset)
-  (let ((dsh-bridge-extras-latex-cache-bytes 100))
-    (dsh-bridge-extras--latex-image-cache-put
+  (let ((dsh-bridge-latex-cache-bytes 100))
+    (dsh-bridge--latex-image-cache-put
      (list "a" nil 16 "black") 'a 10 10)
-    (should (= (hash-table-count dsh-bridge-extras--latex-image-cache) 0))))
+    (should (= (hash-table-count dsh-bridge--latex-image-cache) 0))))
 
 (ert-deftest dsh-bridge-extras-latex-clear-cache-clears-images ()
   "The clear command drops both raw renders and image specs."
   (dsh-bridge-extras-tests--latex-reset)
-  (dsh-bridge-extras--latex-cache-put
+  (dsh-bridge--latex-cache-put
    (cons "x" nil) dsh-bridge-extras-tests--latex-svg '(0 -10 1000 100))
-  (dsh-bridge-extras--latex-image-cache-put
+  (dsh-bridge--latex-image-cache-put
    (list "x" nil 16 "black") 'image 10 10)
   (cl-letf (((symbol-function 'message) #'ignore))
-    (dsh-bridge-extras-latex-clear-cache))
-  (should (= (hash-table-count dsh-bridge-extras--latex-cache) 0))
-  (should (= (hash-table-count dsh-bridge-extras--latex-image-cache) 0))
-  (should (= dsh-bridge-extras--latex-image-cache-bytes-used 0)))
+    (dsh-bridge-latex-clear-cache))
+  (should (= (hash-table-count dsh-bridge--latex-cache) 0))
+  (should (= (hash-table-count dsh-bridge--latex-image-cache) 0))
+  (should (= dsh-bridge--latex-image-cache-bytes-used 0)))
 
 (ert-deftest dsh-bridge-extras-latex-foreground-uses-remapping ()
   "A default-face remapping wins over the frame default."
   (with-temp-buffer
     (let ((face-remapping-alist '((default :foreground "red"))))
-      (should (equal (dsh-bridge-extras--latex-foreground (current-buffer))
+      (should (equal (dsh-bridge--latex-foreground (current-buffer))
                      "red")))
     (let ((face-remapping-alist '((default (:foreground "blue")))))
-      (should (equal (dsh-bridge-extras--latex-foreground (current-buffer))
+      (should (equal (dsh-bridge--latex-foreground (current-buffer))
                      "blue")))
     (let ((face-remapping-alist nil))
-      (should (stringp (dsh-bridge-extras--latex-foreground (current-buffer)))))))
+      (should (stringp (dsh-bridge--latex-foreground (current-buffer)))))))
 
 (ert-deftest dsh-bridge-extras-latex-unsupported-display-keeps-source ()
   "Without image display the span is tagged but never requested."
@@ -1885,11 +1885,11 @@ span."
   (let ((dsh-bridge-extras-tests--latex-support nil))
     (with-temp-buffer
       (dsh-bridge-extras-tests--latex-fill "\\(x\\)")
-      (should-not dsh-bridge-extras--latex-queue)
+      (should-not dsh-bridge--latex-queue)
       (let* ((span (car (dsh-bridge-extras-tests--latex-spans)))
              (overlay (nth 2 span))
              (id (plist-get (nth 3 span) :id)))
         (should-not (overlay-get overlay 'display))
-        (should (gethash id dsh-bridge-extras--latex-registry))))))
+        (should (gethash id dsh-bridge--latex-registry))))))
 
 ;;; dsh-bridge-extras-tests.el ends here

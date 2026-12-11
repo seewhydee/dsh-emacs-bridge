@@ -1196,14 +1196,14 @@ inspector on refresh."
               (dsh-bridge-view-enter))
             (should (dsh-bridge-it--wait
                      (lambda ()
-                       (let ((buffer (get-buffer dsh-bridge-extras-buffer-name)))
+                       (let ((buffer (get-buffer dsh-bridge-inspector-buffer-name)))
                          (and buffer
                               (equal (alist-get 'kind
                                                 (buffer-local-value
-                                                 'dsh-bridge-extras--item buffer))
+                                                 'dsh-bridge--inspector-item buffer))
                                      "thinking"))))
                      15000))
-            (setq extras-buffer (get-buffer dsh-bridge-extras-buffer-name))
+            (setq extras-buffer (get-buffer dsh-bridge-inspector-buffer-name))
             (with-current-buffer extras-buffer
               (should (string-match-p "Thinking (in progress)" (buffer-string)))
               (should (string-match-p first-line (buffer-string)))
@@ -1218,9 +1218,9 @@ inspector on refresh."
             (should (dsh-bridge-it--wait
                      (lambda ()
                        (with-current-buffer extras-buffer
-                         (let* ((path (dsh-bridge-extras--item-path
-                                       session-id dsh-bridge-extras--turn
-                                       dsh-bridge-extras--selector))
+                         (let* ((path (dsh-bridge--inspector-item-path
+                                       session-id dsh-bridge--inspector-turn
+                                       dsh-bridge--inspector-selector))
                                 (result (dsh-bridge--request "GET" path nil))
                                 (parts (alist-get 'parts (cdr result)))
                                 (reasoning (alist-get 'reasoning parts))
@@ -1232,7 +1232,7 @@ inspector on refresh."
               (should-not (string-match-p marker (buffer-string))))
             ;; g fetches the larger snapshot.
             (with-current-buffer extras-buffer
-              (dsh-bridge-extras-refresh))
+              (dsh-bridge-inspector-refresh))
             (should (dsh-bridge-it--wait
                      (lambda ()
                        (with-current-buffer extras-buffer
@@ -1263,7 +1263,7 @@ inspector on refresh."
                          0)))
             ;; A refresh promotes the transient selector to the committed item.
             (with-current-buffer extras-buffer
-              (dsh-bridge-extras-refresh))
+              (dsh-bridge-inspector-refresh))
             (should (dsh-bridge-it--wait
                      (lambda ()
                        (with-current-buffer extras-buffer
@@ -1315,14 +1315,14 @@ that invocation's arguments, result, and durable per-call diff."
                 (dsh-bridge-view-enter))
               (should (dsh-bridge-it--wait
                        (lambda ()
-                         (let ((buffer (get-buffer dsh-bridge-extras-buffer-name)))
+                         (let ((buffer (get-buffer dsh-bridge-inspector-buffer-name)))
                            (and buffer
                                 (equal (alist-get 'kind
                                                   (buffer-local-value
-                                                   'dsh-bridge-extras--item buffer))
+                                                   'dsh-bridge--inspector-item buffer))
                                        "thinking"))))
                        15000))
-              (with-current-buffer dsh-bridge-extras-buffer-name
+              (with-current-buffer dsh-bridge-inspector-buffer-name
                 (should (string-match-p marker (buffer-string)))
                 (should-not (string-match-p "Finished writing\\." (buffer-string)))
                 (should-not (string-match-p "^Arguments$" (buffer-string))))
@@ -1332,14 +1332,14 @@ that invocation's arguments, result, and durable per-call diff."
                 (dsh-bridge-view-enter))
               (should (dsh-bridge-it--wait
                        (lambda ()
-                         (let ((buffer (get-buffer dsh-bridge-extras-buffer-name)))
+                         (let ((buffer (get-buffer dsh-bridge-inspector-buffer-name)))
                            (and buffer
                                 (equal (alist-get 'kind
                                                   (buffer-local-value
-                                                   'dsh-bridge-extras--item buffer))
+                                                   'dsh-bridge--inspector-item buffer))
                                        "tool"))))
                        15000))
-              (with-current-buffer dsh-bridge-extras-buffer-name
+              (with-current-buffer dsh-bridge-inspector-buffer-name
                 (let ((text (buffer-string)))
                   (should (string-match-p "^write$" text))
                   (should (string-match-p "\"file_path\": \"item.txt\"" text))
@@ -1347,8 +1347,8 @@ that invocation's arguments, result, and durable per-call diff."
                   (should (string-match-p "^Changed files$" text))
                   (should (string-match-p "item.txt" text))
                   (should-not (string-match-p marker text))))))
-        (when (get-buffer dsh-bridge-extras-buffer-name)
-          (kill-buffer dsh-bridge-extras-buffer-name))
+        (when (get-buffer dsh-bridge-inspector-buffer-name)
+          (kill-buffer dsh-bridge-inspector-buffer-name))
         (delete-directory workspace t))))))
 
 (ert-deftest dsh-bridge-it-activity-toggle-while-waiting ()
