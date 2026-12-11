@@ -4,7 +4,7 @@ This is a two-way bridge between
 [GNU Emacs](https://www.gnu.org/software/emacs/) and the
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 (DSH).  It lets you drive DSH from Emacs, including sending prompts,
-reading replies, and modifying sessions.  Any changes made via Emacs
+reading replies, and modifying sessions.  Changes made through Emacs
 are mirrored in the DSH web interface, and vice versa.  The Emacs-side
 interface is designed to closely follow Emacs conventions.
 
@@ -12,22 +12,22 @@ interface is designed to closely follow Emacs conventions.
 
 ## Installation
 
-The bridge consists of two components: (i) a DSH plugin named
-`dsh-emacs-bridge`, and (ii) an Emacs package named `dsh-bridge`.
+The bridge consists of two components: a DSH plugin named
+`dsh-emacs-bridge`, and an Emacs package named `dsh-bridge`.
 
-The bridge communicates with Emacs using a custom loopback-only
-HTTP+SSE interface, not the Agent Client Protocol (ACP).  DSH's ACP
-server is a separate automation process that owns its own agents, and
-omits presentation data such as session titles and transcript history.
-By contrast, this package attaches to a `dsh web` session, so that
-changes in DSH and in Emacs track each other.
+The DSH plugin communicates with Emacs via a custom loopback-only
+HTTP+SSE interface.  It does not use the Agent Client Protocol (ACP),
+since DSH's ACP server is a separate automation process that owns its
+own agents and omits some presentation data.  The DSH-Emacs Bridge
+connects Emacs to a `dsh web` host, and ensures that changes made
+through Emacs and the usual DSH web interface track each other.
 
 ### Requirements
 
 - `dsh`, the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 - `pnpm` installed on the executable path (DSH uses it to install plugins).
 - [GNU Emacs](https://www.gnu.org/software/emacs/), version 29 or later, installed on the executable path.
-- (Recommended) The [Markdown mode](https://jblevins.org/projects/markdown-mode/) Emacs package.  From Emacs, install it via `M-x package-install RET markdown-mode RET`.
+- (Recommended) The [Markdown mode](https://jblevins.org/projects/markdown-mode/) Emacs package.  From Emacs, install it with `M-x package-install RET markdown-mode RET`.
 
 ### Installing via the DSH Plugin Manager
 
@@ -44,28 +44,29 @@ changes in DSH and in Emacs track each other.
 2. If you are replacing a previous version of the plugin, restart DSH.
    (This is not needed for a first-time install.)
 
-3. You should see a `dsh-emacs-bridge` entry in DSH's Plugins page.
-   Click on it to open the configuration card, and click on **Install
-   Emacs package**.  This installs the `dsh-bridge` package via the
-   Emacs package manager.
+3. You should now see a `dsh-emacs-bridge` entry in DSH's Plugins
+   page.  Click it to open the configuration card, then click
+   **Install Emacs package**.  This installs the Emacs-side
+   `dsh-bridge` package via the Emacs package manager.
 
 4. If this is a first installation, restart Emacs or run `M-x
    package-initialize`; if upgrading, restart Emacs.
-   The [DSH Bridge commands](#Usage) are now available in Emacs.
+   The [DSH Bridge commands](#Usage) should now be available.
 
-You can also install these same files manually from the [GitHub
-release list](https://github.com/seewhydee/dsh-emacs-bridge/releases).
-Look for the file `dsh-emacs-bridge-<version>.tgz` and get its URL.
-Then paste the URL in DSH's **Add Plugin** box, or run the command
-`dsh plugin --profile web add <tarball-url>`.  Afterwards, download
-the Emacs package `dsh-bridge-<version>.tar` from the GitHub release
-page and install it with `M-x package-install-file`.
+You can also install the plugin and package manually by visiting the
+[releases page](https://github.com/seewhydee/dsh-emacs-bridge/releases)
+and downloading `dsh-emacs-bridge-<version>.tgz` and
+`dsh-bridge-<version>.tar`.  Run `dsh plugin --profile web add
+./dsh-emacs-bridge-<version>.tgz`, and restart DSH if you are
+replacing an earlier installed version.  Finally, from inside Emacs,
+install the `dsh-bridge` package with `M-x package-install-file RET
+dsh-bridge-<version>.tar RET`.
 
 ### Manual installation from sources
 
 You can also build and install the DSH plugin and Emacs library from
-this repository.  First, go to this repository's root directory and
-run the following to build the plugin:
+this repository.  To do this, go to this repository's root directory
+and run the following to build the plugin:
 
 ```sh
 make build
@@ -81,8 +82,8 @@ dsh web
 ```
 
 If instead you run DSH from a source checkout (`pnpm dsh web`), run
-the following from the `deepseek-harness` directory, replacing the
-`link:` path with the appropriate path into this repo:
+the following from DSH's source directory, replacing the `link:` path
+with the appropriate path into this repo:
 
 ```sh
 # from deepseek-harness root:
@@ -96,15 +97,13 @@ file, replacing the path with the actual path to this repository's
 ```elisp
 (add-to-list 'load-path "/path/to/dsh-emacs-bridge/emacs")
 (require 'dsh-bridge)
-;; Optional: the item inspector and LaTeX renderer.  The baseline loads
-;; it on demand for LaTeX spans; require it here to use the inspector.
-;; (require 'dsh-bridge-extras)
 ```
 
-`make package` also builds a multi-file `dsh-bridge-<version>.tar`
-that `M-x package-install-file` can install directly.
-
 ## Usage
+
+To start using the DSH-Emacs bridge, first start DSH (e.g., by running
+`dsh web`).  DSH only needs to be running; it doesn't matter whether
+its web interface is open in a browser.
 
 From Emacs, the main entry-points are these two commands:
 
@@ -124,8 +123,7 @@ run `M-x customize-group RET dsh-bridge` to browse them.
 
 The `M-x dsh-bridge` command opens a transient menu that prompts for
 the next command.  The menu's top line shows the session to be acted
-on (chosen based on your recent activity); you can cycle through
-available sessions with `M-p`/`M-n`.
+on; you can cycle through available sessions with `M-p`/`M-n`.
 
 Type `RET` to perform the default interaction on the session.  For
 example, if the session is running, this command opens a view buffer
@@ -208,8 +206,8 @@ The following commands are available in a DSH-View buffer:
 * `l` — open the DSH-Sessions buffer.
 * `q` — quit the window and bury the buffer.
 
-When created, a DSH-View buffer usually follows the latest turn,
-automatically updated as more replies arrive.  Walking back through
+When created, a DSH-View buffer usually follows the latest turn, and
+automatically updates as more replies arrive.  Walking back through
 older turns with `M-p` suspends following; cycling back to the newest
 turn with `M-n` resumes it automatically.  To customize this behavior,
 change `dsh-bridge-view-follow-at-newest`.
@@ -227,26 +225,23 @@ images.  Set `dsh-bridge-view-latex` to nil to disable this.
 
 #### Agent queries and approval requests
 
-If the model requests additional user input via the
-`ask_user_question` tool, the query is surfaced in the DSH-View
+If the model requests additional user input (via DSH's
+`ask_user_question` agent tool), the query is surfaced in the DSH-View
 buffer.  Type `a` here (or in the DSH-Sessions buffer with point on
-the session) to open a buffer for handling the query.  In the
-resulting buffer, navigate to each question block and mark your
-desired option with `RET` (or choose it with a number key), or type
-`c` to enter a custom answer.  To submit the answers, type `C-c C-c`.
-Alternatively, type `C-c C-k` to decline the query.
+the session) to answer the query.  This opens a buffer where you can
+navigate to each question block, marking your desired option with
+`RET` (you can also type the answer number, or `c` to input a custom
+answer).  To submit the answers, type `C-c C-c`.  Alternatively, type
+`C-c C-k` to decline the query.
 
-Special approval requests from the model (e.g., for sandbox
-escalation) are also surfaced in the DSH-View buffer.  Upon receiving
-such a request, type `a` to see the details in a help window; then you
-can type `y` to accept the request once, `n` to reject it, or `c` to
-cancel it.  Quitting (`C-g`) leaves the approval pending; type `a`
-again to restart it.
+Special approval requests from the model, such as for sandbox
+escalation, are also surfaced in the DSH-View buffer.  Upon receiving
+such a request, type `a` to see the details in a help window, then
+type `y` to accept the request once, `n` to reject it, or `c` to
+cancel it.  `C-g` stops answering the request, leaving it pending.
 
 If the web UI is open, the query or approval is shown there too.
-Whichever answers first, Emacs or web UI, settles the request and
-dismisses the other presentation.  To change this (e.g., letting the
-web UI handle all requests), customize `dsh-bridge-approval-answer`.
+Whichever answers first, Emacs or web UI, settles the request.
 
 ### DSH-Prompt buffer
 
@@ -286,34 +281,28 @@ While walking the prompt history with `M-p`/`M-n`, you may edit
 earlier prompts.  This blocks further history navigation; to resume,
 you must send the prompt first, or revert with `M-x revert-buffer`.
 
-A prompt sent while the session is running — queued, or steered with
-`C-u C-c C-c` — stays visible in the prompt history.  The pending
-prompts come before the committed history that `M-p` walks, and the
-header marks the current entry as `queued` or `steering` and shows the
-session's totals.  From a pending entry, `C-c C-t` steers the queued
-prompt and `C-c C-w` withdraws it.  The withdrawn prompt's text stays in
-the buffer as a draft, so the way to edit a queued prompt is: `C-c C-w`,
-edit, then `C-c C-c`.  While a pending prompt is shown, `C-c C-c`
-refuses to send a second copy.
-
-The history shows only the prompt's text: attachment names and bytes are
-not displayed, and an attachment-only pending prompt appears as an empty
-entry marked `attachments only`.  Withdrawing an attachment-bearing
-prompt loses its attachments; send it again from the prompt buffer if you
-need them.
+A queued or steered prompt can be visited in the DSH-Prompt buffer as
+part of the prompt history.  You can type `C-c C-t` to steer a queued
+prompt, and `C-c C-w` to withdraw it (leaving the prompt text in the
+buffer as a draft).  Thus, you can amend a queued prompt by typing
+`C-c C-w`, making edits, then resending with `C-c C-c`.  Note that
+withdrawing a prompt also discards its attachments, so you should
+attach them again if needed.
 
 #### Attachments
 
-From the DSH-Prompt buffer, type `C-c C-a` to attache a file to send
+From the DSH-Prompt buffer, type `C-c C-a` to attach a file to send
 along with the prompt.  This prompts for a file in the minibuffer, and
-inserts a tag line into the prompt buffer:
+inserts a tag line like this into the prompt buffer:
+
 ```
 <#attachment filename="/home/you/screenshot.png">
 ```
+
 If you change your mind and no longer want to attach the file, just
 delete the tag line before sending.
 
-From elsewhere in Emacs, you can also run `M-x dsh-bridge-attach-file`
+From elsewhere in Emacs, you can run `M-x dsh-bridge-attach-file`
 directly to open a DSH-Prompt buffer with the specified attachment, or
 `M-x dsh-bridge-attach-buffer-file` to open a prompt with the current
 buffer's file as the attachment.
@@ -331,8 +320,6 @@ You can toggle plan mode, or set a session goal, with these commands:
 * `M-x dsh-bridge-resume-goal` — resume a paused or blocked goal.
 * `M-x dsh-bridge-clear-goal` — clear the current goal.
 
-These commands are also available in the menu bar.
-
 ### Sending replies from DSH to Emacs
 
 The DSH plugin adds a "Send to Emacs" button to the DSH web interface,
@@ -343,29 +330,25 @@ visit the latest pushed turn using `i` in the DSH-View buffer, or run
 
 ## Security Matters
 
-The DSH-Emacs bridge listens on the DSH web server's loopback
-interface.  It never contacts a third-party service.  Every route is
-gated by a shared bearer token, generated on first use and stored with
-owner-only permissions at `~/.dsh/dsh-bridge-token`.  Emacs reads that
-file directly, and the plugin fetches it from a route fenced to
-loopback peers and same-origin pages.  Any third party with access to
-the token can do everything this Emacs package can (send prompts, read
-session logs, answer queries and approval requests, etc.).
+The bridge plugin listens on the DSH web server's loopback interface.
+Every route is gated by a shared bearer token, generated on first use
+and stored with owner-only permissions at `~/.dsh/dsh-bridge-token`.
+Emacs reads that file directly, while the plugin fetches it from a
+route fenced to loopback peers and same-origin pages.  Any third party
+with access to the token can do everything the package can (send
+prompts, read session logs, answer queries and approval requests,
+etc.).  The plugin itself never contacts a third-party service.
 
-The *Install Emacs package* button in the plugin configuration card is
-the only place in this package that spawns a process.  Clicking it
-runs Emacs in batch mode, with fixed arguments, to install the
-bundled `dsh-bridge` Emacs library via the [Emacs packaging system](https://www.gnu.org/software/emacs/manual/html_node/emacs/Packages.html).
+The *Install Emacs package* button, found in the plugin configuration
+card, runs Emacs in batch mode to install the bundled `dsh-bridge`
+library into Emacs via the [Emacs packaging
+system](https://www.gnu.org/software/emacs/manual/html_node/emacs/Packages.html).
+This is the only part of the DSH-Emacs bridge that spawns a process.
 
-LaTeX equations in DSH-View are rendered by a worker thread inside the
-plugin, started on the first render request and disposed when the plugin
-reloads.  The worker receives only a bounded JSON batch of TeX from Emacs
-over loopback — never a session, a filesystem path, or a shell — and the
-route resolves no session.  A batch is at most 50 equations, 4,000
-characters of TeX per equation, 1 MiB of SVG per equation, and 4 MiB for the
-serialized reply; a batch that overruns its five-second worker deadline is
-terminated and recreated.  The route needs the same bearer token as every
-other route.
+LaTeX equations in DSH-View buffers are rendered by a worker thread
+inside the plugin.  This receives bounded TeX inputs, using the same
+bearer token as the rest of the plugin, and returns SVG data that can
+be rendered in Emacs.
 
 ## License
 
