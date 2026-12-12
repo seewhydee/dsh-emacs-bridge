@@ -974,7 +974,14 @@ property and overlay already added."
             (list "equation span out of range")))
   (add-hook 'kill-buffer-hook
             #'dsh-bridge--latex-reap-on-kill nil t)
-  (let* ((quote-depth (dsh-bridge--latex-quote-depth-at block-beg))
+  (let* ((quote-depth
+	  (save-excursion
+	    (goto-char block-beg)
+	    (beginning-of-line)
+	    (let ((end (dsh-bridge--latex-quote-prefix-end)))
+	      (if end
+		  (how-many ">" (line-beginning-position) end)
+		0))))
 	 (source (buffer-substring-no-properties block-beg block-end))
 	 (tex (string-trim
 	       (dsh-bridge--latex-strip-quote-prefixes

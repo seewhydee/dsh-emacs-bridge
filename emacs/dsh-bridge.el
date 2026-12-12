@@ -4564,33 +4564,6 @@ Return nil when the line begins with no block quote marker."
     (when (looking-at dsh-bridge--latex-quote-prefix-re)
       (match-end 0))))
 
-(defun dsh-bridge--latex-display-line-start ()
-  "Return where a display equation may open on the current line.
-That is after the line's block quote markers, if it has any, and after
-up to three spaces of indentation.  Return nil for a line indented as
-code, which cannot open a display equation."
-  (save-excursion
-    (let ((prefix-end (dsh-bridge--latex-quote-prefix-end)))
-      (if prefix-end
-          (and (not (memq (char-after prefix-end) '(?\s ?\t)))
-               prefix-end)
-        (beginning-of-line)
-        (skip-chars-forward " " (min (line-end-position) (+ (point) 3)))
-        (and (not (memq (char-after) '(?\s ?\t)))
-             (point))))))
-
-(defun dsh-bridge--latex-quote-depth-at (position)
-  "Return the number of block quote markers that begin POSITION's line.
-POSITION may lie anywhere on the line; only the line's leading markers
-are counted."
-  (save-excursion
-    (goto-char position)
-    (beginning-of-line)
-    (let ((end (dsh-bridge--latex-quote-prefix-end)))
-      (if end
-          (how-many ">" (line-beginning-position) end)
-        0))))
-
 (defun dsh-bridge--latex-strip-quote-prefixes (text depth)
   "Remove up to DEPTH block quote markers from each line of TEXT.
 The first line is unchanged, since its markers precede TEXT.  A line
@@ -4606,9 +4579,8 @@ with fewer markers (a lazy continuation) keeps what it has."
 
 (defun dsh-bridge--latex-display-opener-p (position)
   "Whether a display equation opens at POSITION.
-POSITION must be where a line's content starts, as returned by
-`dsh-bridge--latex-display-line-start'.  The opener must be either
-\"\\\\=[\" or \"$$\" (with no third \"$\"), depending on
+POSITION must be where a line's content starts.  The opener must be
+either \"\\\\=[\" or \"$$\" (with no third \"$\"), depending on
 `dsh-bridge-view-latex-delimiters'."
   (let* ((styles dsh-bridge-view-latex-delimiters)
 	 (bracket (memq 'display-bracket styles))
@@ -4640,7 +4612,21 @@ equation that is unclosed, or has zero length, is ignored."
     (unless (bolp) (forward-line 1))
     (let (found)
       (while (and (not found) (< (point) end))
-        (let ((line-start (dsh-bridge--latex-display-line-start)))
+	;; Find where a display equation may open on the current line.
+	;; That is after the line's block quote markers, if it has
+	;; any, and after up to three spaces of indentation.
+	(let (line-start)
+	  (save-excursion
+	    (let ((prefix-end (dsh-bridge--latex-quote-prefix-end)))
+	      (cond
+	       ((null prefix-end)
+		(beginning-of-line)
+		(skip-chars-forward " " (min (line-end-position)
+					     (+ (point) 3)))
+		(unless (memq (char-after) '(?\s ?\t))
+		  (setq line-start (point))))
+	       ((not (memq (char-after prefix-end) '(?\s ?\t)))
+		(setq line-start prefix-end)))))
           (when (and line-start (< line-start end)
 		     (dsh-bridge--latex-display-opener-p line-start))
             (let* ((dollar (eq (char-after line-start) ?$))
