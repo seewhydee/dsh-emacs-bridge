@@ -4503,9 +4503,9 @@ The await segment appears while a question or approval is pending."
 
 (defconst dsh-bridge--latex-delimiter-re
   (regexp-opt '("$" "\\(" "\\["))
-  "Regexp matching the start of any supported LaTeX delimiter.
+  "Regexp matching the start of a possible LaTeX equation.
 This is used by `dsh-bridge--latex-tag-equations' to quickly check if a
-reply might contain equations, prior to a more careful scan.")
+reply may contain equations, prior to a more careful scan.")
 
 (defun dsh-bridge--latex-escaped-at-p (position)
   "Return non-nil if the character at POSITION is backslash-escaped.
@@ -4534,11 +4534,10 @@ rest of the match may extend past it)."
       found)))
 
 (defun dsh-bridge--latex-skip-code-span (end)
-  "Skip past the Markdown code span starting at point.
+  "Skip past the Markdown code span at point, up to END.
 Point must be at the start of a run of backtick characters.  The code
-span must be closed by a later run of exactly the same length, before
-END (it is allowed to cross line endings).  If no closer is found, move
-point past the opening run."
+span must be closed by a later run of exactly the same length.  If no
+closer is found, move point past the opening run."
   (let ((run (skip-chars-forward "`" end)))
     (when (> run 0)
       (let ((opener-end (point))
@@ -4551,37 +4550,23 @@ point past the opening run."
 
 (defconst dsh-bridge--latex-quote-prefix-re
   "[ ]\\{0,3\\}\\(?:>[ \t]\\{0,4\\}\\)+"
-  "Regexp matching the block quote markers that begin a line.
-The leading spaces are indentation outside the marker; each `>' may be
-followed by up to four spaces or tabs, which cover its optional padding
-and up to three spaces of content indentation.")
+  "Regexp matching block quote markers at the start of a line.
+The leading spaces are indentation outside the marker, and each \">\"
+may be followed by up to four spaces or tabs.")
 
 (defun dsh-bridge--latex-quote-prefix-end ()
   "Return the end of the block quote prefix at the current line start.
-Return nil when the line begins with no block quote marker."
+Return nil if no block quote is found."
   (save-excursion
     (beginning-of-line)
     (when (looking-at dsh-bridge--latex-quote-prefix-re)
       (match-end 0))))
 
-(defun dsh-bridge--latex-strip-quote-prefixes (text depth)
-  "Remove up to DEPTH block quote markers from each line of TEXT.
-The first line is unchanged, since its markers precede TEXT.  A line
-with fewer markers (a lazy continuation) keeps what it has."
-  (if (<= depth 0)
-      text
-    (replace-regexp-in-string
-     (concat "\\(\r\n\\|[\n\r]\\)"
-             "\\(?:\\(?:[ \t]*>[ \t]?\\)\\{1,"
-             (number-to-string depth)
-             "\\}\\)")
-     "\\1" text)))
-
 (defun dsh-bridge--latex-display-opener-p (position)
   "Whether a display equation opens at POSITION.
 POSITION must be where a line's content starts.  The opener must be
-either \"\\\\=[\" or \"$$\" (with no third \"$\"), depending on
-`dsh-bridge-view-latex-delimiters'."
+either \"\\\\=[\" or \"$$\" (with no third \"$\"), depending on the
+styles enabled in `dsh-bridge-view-latex-delimiters'."
   (let* ((styles dsh-bridge-view-latex-delimiters)
 	 (bracket (memq 'display-bracket styles))
 	 (dollar (memq 'display-dollar styles)))
@@ -4596,25 +4581,23 @@ either \"\\\\=[\" or \"$$\" (with no third \"$\"), depending on
   "Search FROM to END for the next display equation.
 Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) if a valid display
 equation was found, or nil otherwise.  DISPLAY, if non-nil, means the
-equation ended on its own line (i.e., there is nothing, or only
-whitespace, from the closer to the line end).  In either case, leave
-point unchanged.
+equation ends on its own line (i.e., with nothing, or only whitespace,
+from the closer to the line end).  In each case, leave point unchanged.
 
-A display equation must start where a line's content starts (after at
-most three spaces and any block quote markers); any opening delimiter
-not meeting this condition is skipped.  A bracket-style equation must
-end on a standalone line, with nothing else but spaces or tabs up to the
-end of the line.  A dollar-style equation, however, may be followed by
-text, in which case it is rendered like an inline equation.  Any
-equation that is unclosed, or has zero length, is ignored."
+A display equation must start where a line's content starts, after at
+most three spaces and any block quote markers.  Any opening delimiter
+not satisfying this is skipped.  A bracket-style equation must end on
+its own line.  A dollar-style equation, however, may be followed by
+text, in which case it is rendered as an inline equation.  Any equation
+that is unclosed, or has zero length, is ignored."
   (save-excursion
     (goto-char from)
     (unless (bolp) (forward-line 1))
     (let (found)
       (while (and (not found) (< (point) end))
 	;; Find where a display equation may open on the current line.
-	;; That is after the line's block quote markers, if it has
-	;; any, and after up to three spaces of indentation.
+	;; This is after the line's block quote markers, if any, and
+	;; after up to three spaces of indentation.
 	(let (line-start)
 	  (save-excursion
 	    (let ((prefix-end (dsh-bridge--latex-quote-prefix-end)))
@@ -4651,28 +4634,23 @@ equation that is unclosed, or has zero length, is ignored."
 (defun dsh-bridge--latex-inline-span (start content-start content-end
                                             close-length)
   "Return the inline span at START whose body ends at CONTENT-END, or nil.
-CONTENT-START is the first position after the opener, and CLOSE-LENGTH is
-the length of the closing delimiter that follows CONTENT-END.  A span is
-valid when its body is non-empty (whitespace alone counts) and contains no
-blank line; a line holding only block quote markers is blank inside its
-quote.  The return value is (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY)
-with a nil DISPLAY: inline math."
+CONTENT-START is the first position after the opener, and CLOSE-LENGTH
+is the length of the closing delimiter following CONTENT-END.  A span is
+valid when its body is non-empty (whitespace-only is OK) and contains no
+blank line.  Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END nil)."
   (and content-end
-       ;; A zero-length body is not a span; the companion cannot annotate it.
-       (< content-start content-end)
-       ;; Check that there's no blank line in the span.  A line holding
-       ;; only block quote markers is blank inside the quote.
-       (not (save-excursion
+       (< content-start content-end) ; non-empty body
+       (not (save-excursion          ; no blank lines in span
               (goto-char content-start)
               (re-search-forward "\n[ \t]*\\(?:>[ \t]*\\)*\n"
                                  content-end t)))
-       (list start content-start content-end (+ content-end close-length)
-             nil)))
+       (list start content-start content-end
+	     (+ content-end close-length) nil)))
 
 (defun dsh-bridge--latex-inline-paren (start end)
   "Match an inline \\(...\\) opened at START, searching before END.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY), or nil.  On
-failure, move point past the opening delimiter."
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END nil) if the match succeeds.
+On failure, move point past the opening delimiter and return nil."
   (let* ((content-start (+ start 2))
          (limit (min end (+ start dsh-bridge--latex-max-span)))
          (found-end (dsh-bridge--latex-search-unescaped
@@ -4683,8 +4661,8 @@ failure, move point past the opening delimiter."
 (defun dsh-bridge--latex-inline-dollars (start run end)
   "Match an inline equation opened at START by RUN dollars, up to END.
 The equation must be closed with an unescaped run of RUN dollars.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) if a match is
-found; otherwise, move point past the opening run and return nil."
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END nil) if the match succeeds;
+otherwise, move point past the opening run and return nil."
   (let* ((content-start (+ start run))
          (limit (min end (+ start dsh-bridge--latex-max-span)))
 	 found-end done)
@@ -4703,14 +4681,14 @@ found; otherwise, move point past the opening run and return nil."
 
 (defun dsh-bridge--latex-next-inline (from limit)
   "Search FROM to LIMIT for the next inline equation.
-Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END DISPLAY) with a nil DISPLAY,
-or nil when there is none.  Both the opener and its closer lie before
-LIMIT, so an inline equation never crosses a display equation.
+Return (BLOCK-BEG EQN-BEG EQN-END BLOCK-END nil), or nil if there is no
+inline equation.  Both the opener and its closer lie before LIMIT, so an
+inline equation never crosses a display equation.
 
 Inline equations may cross line endings but not blank lines, including a
-line that holds only block quote markers.  Indented code lines and code
-spans are not scanned for openers.  Any equation that is unclosed, or has
-zero length, is ignored."
+line with only block quote markers.  Indented code lines and code spans
+are not scanned for openers.  Any equation that is unclosed, or has zero
+length, is ignored."
   (save-excursion
     (goto-char from)
     (let* ((styles dsh-bridge-view-latex-delimiters)
@@ -4733,9 +4711,9 @@ zero length, is ignored."
              ((memq (char-after beg) '(?\s ?\t))
               (goto-char beg)
               (forward-line 1))
-             ;; An escaped delimiter is literal; resume after it.  This
-             ;; check must precede the code-span branch, or an escaped
-             ;; backtick could swallow the rest of the region.
+             ;; An escaped delimiter is literal; resume after it.
+             ;; This precedes the code span check, so that an escaped
+             ;; backtick does not swallow the rest.
              ((dsh-bridge--latex-escaped-at-p beg)
               (goto-char (match-end 0)))
              ;; Bypass a backtick code span.
@@ -4747,8 +4725,8 @@ zero length, is ignored."
              ((eq (char-after beg) ?$)
               (let ((run (- (match-end 0) beg)))
                 (cond
-                 ;; A single dollar is the opt-in inline-dollar form; a
-                 ;; longer run is the web's multi-dollar inline form.
+                 ;; A single dollar is the opt-in inline-dollar form;
+                 ;; a longer run is the multi-dollar inline form.
                  ((and (= run 1) (memq 'inline-dollar styles))
                   (setq found (dsh-bridge--latex-inline-dollars beg 1 limit)))
                  ((and (> run 1) (memq 'display-dollar styles))
@@ -4762,10 +4740,8 @@ zero length, is ignored."
 (defun dsh-bridge--latex-tag-equations (end)
   "Search for LaTeX equations from point to END, and process them.
 If an equation is found, call `dsh-bridge-latex-annotate' in the
-`dsh-bridge-extras' library to annotate it.  An absent companion leaves
-the source untagged; an error signaled while loading a broken one
-propagates.  The caller should ensure that the search region is free of
-fenced code blocks.
+`dsh-bridge-extras' library to annotate it.  The caller should ensure
+that the search region is free of fenced code blocks.
 
 The search proceeds by using `dsh-bridge--latex-next-display' to find
 display equations, then `dsh-bridge--latex-next-inline' to find inline
@@ -4775,7 +4751,7 @@ replicates the behavior of the DSH web UI."
   (and dsh-bridge-view-latex
        dsh-bridge-view-latex-delimiters
        (< (point) end)
-       ;; Most replies don't contain anything that looks like a LaTeX
+       ;; Most replies don't contain anything looking like a LaTeX
        ;; delimiter.  Do a quick check and fail fast.
        (save-excursion
          (re-search-forward dsh-bridge--latex-delimiter-re end t))
@@ -4783,12 +4759,8 @@ replicates the behavior of the DSH web UI."
          (let ((pos (point))
                (enabled t)
                span display)
-           ;; The code below loads the `dsh-bridge-extras' library
-           ;; when needed.  If it is not installed, stop processing
-           ;; but don't signal an error.  Do not swallow a load or
-           ;; annotation error: those indicate a broken companion or
-           ;; a bug, and the companion handles its own best-effort
-           ;; rendering fallback.
+           ;; The code below loads `dsh-bridge-extras' when needed.
+           ;; If not installed, stop but don't signal an error.
            (while (and enabled (< pos end))
              (setq display (dsh-bridge--latex-next-display pos end))
              (let ((gap-end (if display (nth 0 display) end)))
@@ -4808,14 +4780,6 @@ replicates the behavior of the DSH web UI."
                (setq pos (nth 3 display)))
               (t
                (setq pos end))))))))
-
-(defun dsh-bridge--latex-discard ()
-  "Discard LaTeX span state for the current buffer, when extras is loaded.
-The companion owns the overlays and their registry; this is best effort
-so a failing cleanup cannot break a view fill."
-  (when (featurep 'dsh-bridge-extras)
-    (ignore-errors
-      (dsh-bridge-latex-reap (current-buffer)))))
 
 ;;; Links in reply bodies
 
@@ -5244,8 +5208,7 @@ compose a reply (prompt) for the session, etc.
 (declare-function dsh-bridge-latex-annotate
                   "dsh-bridge-extras"
                   (block-beg eqn-beg eqn-end block-end display))
-(declare-function dsh-bridge-latex-reap
-                  "dsh-bridge-extras" (buffer))
+(declare-function dsh-bridge-latex-reap "dsh-bridge-extras")
 
 ;; These are named only in the branch that required markdown-mode, so declare
 ;; them for the byte-compiler.
@@ -6090,7 +6053,8 @@ a full re-render instead; the same point rule then applies."
 	(let ((inhibit-read-only t))
 	  ;; A full re-render may show a different turn; drop any span
 	  ;; overlays and IDs belonging to the old content.
-	  (dsh-bridge--latex-discard)
+	  (when (featurep 'dsh-bridge-extras)
+	    (dsh-bridge-latex-reap))
 	  (erase-buffer)
 	  (if (null turn)
 	      (setq-local dsh-bridge--view-provenance nil)
@@ -6166,7 +6130,8 @@ line to a query message)."
        (dsh-bridge--view-waiting
 	;; No content yet: refresh the placeholder/note line in place.
 	(let ((inhibit-read-only t))
-	  (dsh-bridge--latex-discard)
+	  (when (featurep 'dsh-bridge-extras)
+	    (dsh-bridge-latex-reap))
 	  (erase-buffer)
 	  (dsh-bridge--view-insert-suffix 'new session-id)
 	  (goto-char (point-min)))

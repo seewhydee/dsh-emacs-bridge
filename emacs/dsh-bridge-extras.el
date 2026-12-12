@@ -942,6 +942,19 @@ Each value is a plist with :image, :bytes, and :serial.")
   :doc "Keymap on a DSH-View LaTeX span overlay."
   "C-c C-w" #'dsh-bridge-latex-copy-source)
 
+(defun dsh-bridge--latex-strip-quote-prefixes (text depth)
+  "Remove up to DEPTH block quote markers from each line of TEXT.
+The first line is unchanged, since its markers precede TEXT.  A line
+with fewer markers (a lazy continuation) keeps what it has."
+  (if (<= depth 0)
+      text
+    (replace-regexp-in-string
+     (concat "\\(\r\n\\|[\n\r]\\)"
+             "\\(?:\\(?:[ \t]*>[ \t]?\\)\\{1,"
+             (number-to-string depth)
+             "\\}\\)")
+     "\\1" text)))
+
 (defun dsh-bridge-latex-annotate (block-beg eqn-beg eqn-end block-end
                                   display)
   "Tag the LaTeX span between BLOCK-BEG and BLOCK-END.
@@ -972,8 +985,7 @@ property and overlay already added."
                (<= block-end (point-max)))
     (signal 'dsh-bridge-latex-error
             (list "equation span out of range")))
-  (add-hook 'kill-buffer-hook
-            #'dsh-bridge--latex-reap-on-kill nil t)
+  (add-hook 'kill-buffer-hook #'dsh-bridge-latex-reap nil t)
   (let* ((quote-depth
 	  (save-excursion
 	    (goto-char block-beg)
@@ -1034,21 +1046,19 @@ property and overlay already added."
                                (list 'dsh-bridge-latex nil))
        (signal (car err) (cdr err))))))
 
-(defun dsh-bridge-latex-reap (buffer)
-  "Discard every LaTeX span overlay and ID belonging to BUFFER.
+(defun dsh-bridge-latex-reap ()
+  "Discard every LaTeX span overlay and ID for the current buffer.
 Called when a DSH-View buffer is rebuilt or killed.  Registry entries
 whose overlays have already died are dropped as well."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (save-restriction
-        (widen)
-        (let (ids)
-          (dolist (overlay (overlays-in (point-min) (point-max)))
-            (when-let* ((plist (overlay-get overlay 'dsh-bridge-latex)))
-              (push (plist-get plist :id) ids)
-              (delete-overlay overlay)))
-          (dolist (id ids)
-            (remhash id dsh-bridge--latex-registry))))))
+  (save-restriction
+    (widen)
+    (let (ids)
+      (dolist (overlay (overlays-in (point-min) (point-max)))
+        (when-let* ((plist (overlay-get overlay 'dsh-bridge-latex)))
+          (push (plist-get plist :id) ids)
+          (delete-overlay overlay)))
+      (dolist (id ids)
+        (remhash id dsh-bridge--latex-registry))))
   (let (doomed)
     (maphash (lambda (id cell)
                (unless (overlay-buffer (car cell))
@@ -1059,11 +1069,6 @@ whose overlays have already died are dropped as well."
   ;; A rebuilt view's queued spans are dead: drop them before they can be
   ;; sent, so repeated rebuilds cannot grow the pending queue.
   (dsh-bridge--latex-prune-queue))
-
-(defun dsh-bridge--latex-reap-on-kill ()
-  "Reap the current buffer's LaTeX spans; for `kill-buffer-hook'."
-  (ignore-errors
-    (dsh-bridge-latex-reap (current-buffer))))
 
 ;; Rendering
 

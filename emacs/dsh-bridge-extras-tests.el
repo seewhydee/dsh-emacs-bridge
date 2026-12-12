@@ -1069,7 +1069,7 @@ span."
            (id (plist-get (nth 3 span) :id))
            (overlay (nth 2 span)))
       (should (gethash id dsh-bridge--latex-registry))
-      (dsh-bridge-latex-reap (current-buffer))
+      (dsh-bridge-latex-reap)
       (should-not (overlay-buffer overlay))
       (should-not (gethash id dsh-bridge--latex-registry))
       (should (equal (buffer-string) "\\(x\\)\n\n")))))
