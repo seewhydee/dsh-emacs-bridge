@@ -239,14 +239,18 @@ import type { Agent, AgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
-import * as sessionModule from '@deepseek-ai/dsh-session'
+// The host's own surface fold over a persisted event log. It lived in
+// `@deepseek-ai/dsh-session` through the 0.2.2 release and moved here when the
+// 0.2.3 generation split the Session implementation out of the definitions
+// package; every supported host ships this package, so it is a plain named
+// import of a required peer.
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import type {
   Session,
   SessionEvent,
   SessionHeader,
   SessionId,
   SessionMessageProjection,
-  SurfaceFoldResult,
 } from '@deepseek-ai/dsh-session'
 // Type-only: pulls the `user-questions/request` waterfall declaration (the
 // ask-user seam the bridge answers) into the cordis Events merge. Erased at
@@ -413,45 +417,6 @@ export const name = 'dsh-bridge'
 
 export const inject = ['agents', 'webServer', 'sessions', 'sessionPersistence']
 
-/** The host's own surface fold over a persisted event log. */
-type FoldSurface = (
-  events: readonly SessionEvent[],
-  projections?: readonly SessionMessageProjection[],
-) => SurfaceFoldResult
-
-/**
- * `foldSurface` lived in `@deepseek-ai/dsh-session` through the 0.2.2 release and
- * moved to `@deepseek-ai/dsh-session-store` when the 0.2.3 generation split the
- * Session implementation out of the definitions package. A named import of
- * either spelling fails to link on the other generation, so read the old
- * package's namespace (where a removed export is simply absent) and import the
- * store package only when that namespace has no fold. The store package is an
- * optional peer: a split host's loader answers it from the running
- * installation, while the release has neither the package nor the export and
- * takes the legacy branch.
- */
-const legacyFoldSurface = (sessionModule as { foldSurface?: FoldSurface }).foldSurface
-let storeFoldSurface: Promise<FoldSurface> | undefined
-
-/** Fold one log with the running host's surface implementation. */
-async function foldSurfaceCompat(
-  events: readonly SessionEvent[],
-  projections: readonly SessionMessageProjection[],
-): Promise<SurfaceFoldResult> {
-  if (legacyFoldSurface !== undefined) return legacyFoldSurface(events, projections)
-  storeFoldSurface ??= (async () => {
-    // A non-literal specifier stays out of TypeScript's module resolution and
-    // the bundle; the host's loader resolves it at run time.
-    const specifier: string = '@deepseek-ai/dsh-session-store'
-    const store = await import(specifier) as { foldSurface?: FoldSurface }
-    if (typeof store.foldSurface !== 'function') {
-      throw new Error('@deepseek-ai/dsh-session-store does not export foldSurface')
-    }
-    return store.foldSurface
-  })()
-  return (await storeFoldSurface)(events, projections)
-}
-
 /**
  * Plugin config. Both fields are volatile so the settings pipeline serves
  * them to the web UI and writes apply live — the `/emacs` routes read them at
@@ -545,9 +510,15 @@ interface ProjectionSnapshotLike {
 }
 
 /**
- * Minimal face of the optional `sessionProjectionCache` service. Read via
- * `ctx.get` — a profile without the cache simply yields undefined and the
- * bridge falls back to a read-handle log fold for cold titles.
+ * Minimal face of the optional `sessionProjectionCache` service, the
+ * compatibility release's zero-I/O cold read. Read via `ctx.get` — a profile
+ * without the cache simply yields undefined and the bridge falls back to a
+ * read-handle log fold for cold titles.
+ *
+ * Both faces are optional because the 0.3.0 generation moved this read to
+ * `sessionProjections.getProjectionsFromCache` and removed the cache's read
+ * facades: a host that lacks one is not a fault, it leaves that arm to the
+ * registry or to the log fold.
  *
  * The zero-I/O listing face takes the header alone as the identity witness
  * (format version, creation time, cwd, and the seeded flag — not the exact
@@ -564,7 +535,7 @@ interface ProjectionSnapshotLike {
  * than failing the listing.
  */
 interface ProjectionCacheService {
-  cachedSnapshot(
+  cachedSnapshot?(
     meta: SessionHeader,
     keys?: readonly string[],
   ): ProjectionSnapshotLike | undefined
@@ -579,6 +550,17 @@ interface ProjectionCacheService {
 interface SessionProjectionRegistryService {
   onChanged(listener: (session: Session, key: string, value: unknown, seq: number) => void): () => void
   snapshot(session: Session, keys?: readonly string[]): ProjectionSnapshotLike
+  /**
+   * The 0.3.0 generation's zero-I/O stored read, which replaced the projection
+   * cache's read facades. `acceptLowerFormatVersion` also serves a record
+   * written under a lower Session format version than the header's. Absent on
+   * the compatibility release, where the cache faces above answer instead.
+   */
+  getProjectionsFromCache?(
+    header: SessionHeader,
+    keys?: readonly string[],
+    options?: { acceptLowerFormatVersion?: boolean },
+  ): ProjectionSnapshotLike | undefined
 }
 
 /** Minimal face of one `sessionQuery.observeSession` lease. */
@@ -1276,31 +1258,9 @@ export function apply(ctx: Context, config?: Config): void {
     return rpcUnwrapResponse(text)
   }
 
-  /**
-   * The Remote namespace that publishes the deployment model catalog. The
-   * 0.2.3 generation moved it from `session` to `models`; the 0.2.2 release
-   * serves only the old namespace. Probe the new one first and remember the
-   * answer, so a host that predates the move pays one 404 per process. A
-   * known route's business failure is returned as-is; only the API's
-   * unknown-endpoint answer falls back.
-   */
-  let catalogMethod: string | undefined
-
+  /** The deployment model catalog, through the host's genuine `models/catalog` Remote. */
   async function modelCatalogRpc(): Promise<RpcResult | null> {
-    const methods = catalogMethod === undefined
-      ? ['models/catalog', 'session/modelCatalog']
-      : [catalogMethod]
-    let last: RpcResult | null = null
-    for (const method of methods) {
-      const result = await rpcCall(method, rpcArgsPayload({}))
-      last = result
-      if (result !== null && result.ok) {
-        catalogMethod = method
-        return result
-      }
-      if (result === null || result.error.status !== 404) return result
-    }
-    return last
+    return rpcCall('models/catalog', rpcArgsPayload({}))
   }
 
   /** Map a host RPC error code onto the bridge's HTTP status conventions. */
@@ -1344,12 +1304,11 @@ export function apply(ctx: Context, config?: Config): void {
    * host's own `workingDirectory` projection when it is mounted, else the
    * raw-log fallback (`effectiveCwd`).
    *
-   * The projection is the version-agnostic read face: the host applies
-   * whichever directory event its release defines (`working-directory/change`
-   * on the compatibility release, `workspace-root/change` on master), so the
-   * bridge never has to guess the host generation. A key that is present but
-   * null is authoritative ("no directory recorded"), not a reason to fall
-   * back.
+   * The projection is the version-agnostic read face: the host applies the
+   * directory event its release defines, so the bridge never has to guess the
+   * host generation (the fallback reads the same `workspace-root/change`). A
+   * key that is present but null is authoritative ("no directory recorded"),
+   * not a reason to fall back.
    */
   function sessionCwd(session: Session): string | null {
     const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
@@ -1942,7 +1901,7 @@ export function apply(ctx: Context, config?: Config): void {
       const handle = await sessionPersistence.open(sessionId, 'read')
       try {
         const events = (await handle.read()).events
-        const { nodes } = await foldSurfaceCompat(events, sessions.messageProjections)
+        const { nodes } = foldSurface(events, sessions.messageProjections)
         return assistantTurnForMessage({ nodes, events }, messageId)
       } finally {
         await handle.close()
@@ -1975,16 +1934,18 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   /**
-   * Fold a cold session's title. The persisted projection cache serves the
+   * Fold a cold session's title. The persisted projection state serves the
    * title with zero log reads (mirroring the harness's own session list) when
    * it holds a non-empty one; otherwise read the log through a read handle and
    * fold `session/title` events directly.
    *
-   * The cache is consulted in the harness's own order: the exact-generation
-   * block first, then the predecessor-generation title for a checkpoint that
-   * predates the current Session format. Without that second face a harness
-   * format bump rejects every pre-bump record and silently turns a zero-I/O
-   * listing into a whole-log fold per session.
+   * Each generation's zero-I/O faces are consulted in the harness's own order:
+   * the exact-generation block first, then the predecessor-generation title
+   * for a checkpoint that predates the current Session format. Without that
+   * second face a harness format bump rejects every pre-bump record and
+   * silently turns a zero-I/O listing into a whole-log fold per session. The
+   * 0.3.0 generation reads both through `sessionProjections`; the compatibility
+   * release reads them from `sessionProjectionCache`.
    *
    * A cached null title, or a missing block, is deliberately not authoritative:
    * the checkpoint is write-behind and can lag the log, so a `session/title`
@@ -1997,12 +1958,15 @@ export function apply(ctx: Context, config?: Config): void {
    * is a display nicety and must never hide the session row.
    */
   async function coldSessionTitle(
+    registry: SessionProjectionRegistryService | undefined,
     cache: ProjectionCacheService | undefined,
     persistence: SessionPersistenceService,
     header: SessionHeader,
   ): Promise<string | null> {
     try {
-      const block = cache?.cachedSnapshot(header, ['title'])
+      const block = registry?.getProjectionsFromCache?.(header, ['title'])
+        ?? registry?.getProjectionsFromCache?.(header, ['title'], { acceptLowerFormatVersion: true })
+        ?? cache?.cachedSnapshot?.(header, ['title'])
         ?? cache?.cachedPredecessorTitle?.(header)
       const title = cachedTitleValue(block)
       if (title !== undefined) return title
@@ -2023,6 +1987,7 @@ export function apply(ctx: Context, config?: Config): void {
 
   /** Merge live sessions with persisted headers via the pure merge logic. */
   async function listSessions(): Promise<SessionRow[]> {
+    const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
     const cache = ctx.get('sessionProjectionCache') as ProjectionCacheService | undefined
     // Persistence listing is auxiliary to the live view; a backend failure must
     // not hide the sessions that are actually running now. Title folding is a
@@ -2038,7 +2003,9 @@ export function apply(ctx: Context, config?: Config): void {
       cwd: header.cwd,
       createdAt: header.createdAt,
       origin: header.origin,
-      title: isHiddenSession(header.origin) ? null : await coldSessionTitle(cache, sessionPersistence, header),
+      title: isHiddenSession(header.origin)
+        ? null
+        : await coldSessionTitle(registry, cache, sessionPersistence, header),
     })))
     const rows = mergeSessionRows(targetableSessions(), persisted)
     const workspaceRegistry = ctx.get('workspaceRegistry') as WorkspaceRegistryService | undefined
@@ -2227,7 +2194,7 @@ export function apply(ctx: Context, config?: Config): void {
     let surfaceSeqs: ReadonlySet<number>
     let epoch: number
     try {
-      const surface = await foldSurfaceCompat(events, sessions.messageProjections)
+      const surface = foldSurface(events, sessions.messageProjections)
       surfaceSeqs = new Set<number>(surface.nodes as readonly number[])
       epoch = surface.replacements.length
     } catch (error: unknown) {
@@ -2878,7 +2845,7 @@ export function apply(ctx: Context, config?: Config): void {
           // header's original project is only its starting point: the fold
           // moves the directory it resolves against at each committed
           // `workspace-root/change` (or a deprecated `working-directory/change`
-          // in an old log).  The activity fold rides the same raw
+          // in a 0.2.2-era log).  The activity fold rides the same raw
           // log; it also supplies synthetic records for activity-bearing turns
           // that have no text yet, so the view can stream activity before the
           // turn's first reply.  The surface set keeps compaction-shadowed
@@ -2995,10 +2962,9 @@ export function apply(ctx: Context, config?: Config): void {
         return
       }
 
-      // The prompt buffer's model catalog: the host's genuine catalog Remote
-      // (`models/catalog` on the 0.2.3 generation, `session/modelCatalog` on
-      // the 0.2.2 release) for the groups, plus the session's
-      // durable `modelSelection` projection for the current pick (the same
+      // The prompt buffer's model catalog: the host's genuine `models/catalog`
+      // Remote for the groups, plus the session's durable `modelSelection`
+      // projection for the current pick (the same
       // `next ?? lastUsed ?? catalog.default` fold the web UI's model
       // directory computes). The catalog is forwarded verbatim, with `current`
       // added.

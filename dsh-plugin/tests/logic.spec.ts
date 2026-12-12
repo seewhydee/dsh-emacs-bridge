@@ -1957,7 +1957,7 @@ function cwdChange(cwd: unknown): SessionEventLike {
   return { time: 1000, type: 'workspace-root/change', data: { cwd } }
 }
 
-/** The deprecated `working-directory/change` a pre-move release recorded. */
+/** The deprecated `working-directory/change` a 0.2.2 release recorded. */
 function legacyCwdChange(cwd: unknown): SessionEventLike {
   return { time: 1000, type: 'working-directory/change', data: { cwd } }
 }
@@ -2182,13 +2182,14 @@ describe('effectiveCwd', () => {
     expect(effectiveCwd({}, [cwdChange('/elsewhere')])).toBe('/elsewhere')
   })
 
-  it('accepts either directory-move spelling, newest winning', () => {
-    // The compatibility release records only the legacy spelling; master
-    // records workspace-root/change. The fallback serves both.
-    expect(effectiveCwd({ cwd: '/w' }, [legacyCwdChange('/w/old')])).toBe('/w/old')
-    expect(effectiveCwd({}, [legacyCwdChange('/w/old')])).toBe('/w/old')
+  it('ignores the deprecated spelling, as the host projection does', () => {
+    // Every supported host applies workspace-root/change alone for the
+    // current directory, so an old stored log whose only moves are legacy
+    // reads as its header project.
+    expect(effectiveCwd({ cwd: '/w' }, [legacyCwdChange('/w/old')])).toBe('/w')
+    expect(effectiveCwd({}, [legacyCwdChange('/w/old')])).toBeUndefined()
     expect(effectiveCwd({ cwd: '/w' }, [legacyCwdChange('/w/old'), cwdChange('/w/new')])).toBe('/w/new')
-    expect(effectiveCwd({ cwd: '/w' }, [cwdChange('/w/new'), legacyCwdChange('/w/old')])).toBe('/w/old')
+    expect(effectiveCwd({ cwd: '/w' }, [cwdChange('/w/new'), legacyCwdChange('/w/old')])).toBe('/w/new')
   })
 })
 

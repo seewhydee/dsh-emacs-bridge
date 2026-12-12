@@ -16,16 +16,16 @@
 //
 // Pins the host-plane seam behind every reported session directory.  A
 // Session's directory moves only through a Host operation — the newer harness
-// removed the model's `working_directory` tool, and its releases record the
-// move as `working-directory/change` (on the compatibility release) or
-// `workspace-root/change` (master) — and the plain web profile mounts none of
-// those operations.  The fixture's mock-host plugin therefore plays the Host
-// and calls the harness's own `ctx.workingDirectory.set(agent, path)` — the
-// same seam as SDK `setWorkingDirectory` — so the committed event is the real
-// one.  The bridge reads the host's `workingDirectory` projection, so the
-// moved `cwd` must reach `/turns`, `/session`, and `/sessions`; the header
-// keeps only the original project.  Runs against a scratch workspace so the
-// repository is never dirtied.
+// removed the model's `working_directory` tool, and every supported release
+// records the move as `workspace-root/change` — and the plain web profile
+// mounts none of those operations.  The fixture's mock-host plugin therefore
+// plays the Host and calls the harness's own
+// `ctx.workingDirectory.set(agent, path)` — the same seam as SDK
+// `setWorkingDirectory` — so the committed event is the real one.  The bridge
+// reads the host's `workingDirectory` projection, so the moved `cwd` must
+// reach `/turns`, `/session`, and `/sessions`; the header keeps only the
+// original project.  Runs against a scratch workspace so the repository is
+// never dirtied.
 
 import { afterAll, describe, expect, it, inject } from 'vitest'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'

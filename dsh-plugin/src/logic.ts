@@ -462,19 +462,16 @@ export function sessionPreset(
 
 /**
  * The session's effective working directory, folded from its raw log: the
- * last well-formed directory-move event's cwd, else the header's cwd.
+ * last well-formed `workspace-root/change`'s cwd, else the header's cwd.
  *
  * This is the **fallback** for callers that hold only a header and a log. The
  * host's own `workingDirectory` session projection is the authoritative read
  * wherever the bridge has a live Session (see `sessionCwd` in `index.ts`) or an
- * observation (see `sessionReport`), and it applies whichever directory event
- * the running host applies. The two spellings are both honored here because
- * this fallback must serve the compatibility release (which records only
- * `working-directory/change`) and master (which records
- * `workspace-root/change`); newest event wins. On a host that ignores the
- * deprecated spelling, a stored log whose only moves are legacy reads as its
- * header project — the one divergence this fallback accepts, and only where no
- * host projection is available.
+ * observation (see `sessionReport`), and it applies the one event this fold
+ * reads. The deprecated `working-directory/change` a 0.2.2 release recorded is
+ * deliberately not honored: every supported host ignores it for the current
+ * directory, so an old stored log whose only moves are legacy reads as its
+ * header project — the same answer the host itself gives.
  *
  * @param header - a session header carrying the original project directory.
  * @param events - the session's raw event log.
@@ -486,7 +483,7 @@ export function effectiveCwd(
 ): string | undefined {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
-    if (!movesWorkingDirectory(event?.type)) continue
+    if (event?.type !== 'workspace-root/change') continue
     const cwd = (event.data as { cwd?: unknown } | undefined)?.cwd
     if (typeof cwd === 'string' && cwd !== '') return cwd
   }
@@ -496,13 +493,13 @@ export function effectiveCwd(
 /**
  * Whether a session event `type` is a directory move: the current
  * `workspace-root/change`, or the deprecated `working-directory/change` a
- * pre-move release recorded.
+ * 0.2.2 release recorded.
  *
- * Every raw-log fold uses this: the current-directory fallback
- * (`effectiveCwd`) because it must serve both the compatibility target and
- * master, and the historical folds (changed files, turn detail) because they
+ * Only the **historical** folds use this (changed files, turn detail): they
  * resolve each recorded path against the directory in effect *when it was
- * written*.
+ * written*, so a stored log from an older host still attributes its calls to
+ * the directory they ran in. The current-directory fallback (`effectiveCwd`)
+ * reads the current spelling alone, matching the host's own projection.
  *
  * @param type - a session event's `type`.
  * @returns whether the event data carries the directory from that point on.

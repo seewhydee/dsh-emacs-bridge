@@ -252,7 +252,7 @@ describe('sessionReport', () => {
     const report = sessionReport({
       source: 'live',
       header: { id: 's7', createdAt: 5, cwd: '/w' },
-      events: [{ time: 9, type: 'working-directory/change', data: { cwd: '/w/legacy' } }],
+      events: [{ time: 9, type: 'workspace-root/change', data: { cwd: '/w/folded' } }],
       projections: { values: { workingDirectory: '/w/projected' } },
     })
     expect(report.cwd).toBe('/w/projected')

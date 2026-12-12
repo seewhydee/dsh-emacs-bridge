@@ -40,61 +40,111 @@ below names the condition that retires it. When the target moves, audit this
 list against the new release before adding anything (AGENTS.md records the
 protocol).
 
-**Target:** `dsh-v0.2.2-rc.5` (`9c2670d3bce5275e0d1610272958121af87787bb`,
-released 2026-11-18), checked out and built in `../deepseek-harness-release`.
-`master` is verified alongside it at `dsh-v0.2.3-alpha.4`
-(`da0d9842537f4ce472691d53ad9467eaa5a0b0a8`, 2026-12-05).
+**Target:** `dsh-v0.2.3-alpha.4` (`da0d9842537f4ce472691d53ad9467eaa5a0b0a8`,
+released 2026-12-05), checked out and built in `../deepseek-harness-release`.
+`master` is verified alongside it at `dsh-v0.3.0-alpha.1`
+(`741a7ae1a55f760398cf93ae3fd9dbd97cb07e90`, 2026-12-11).
 
 | Accommodation | Why it exists | Retire when |
 |---|---|---|
-| `effectiveCwd` (the raw-log fallback in `logic.ts`) accepts both `workspace-root/change` and the deprecated `working-directory/change`, newest event winning. | rc.5 records only the legacy spelling; master records `workspace-root/change` and ignores the legacy one on read. The authoritative read is the host's own `workingDirectory` projection — live sessions read it from `sessionProjections.snapshot`, the session report from the observation's projections — so the fold is the fallback for a header/log-only caller. | The target release contains the host-owned directory change, so no supported host writes the legacy event. Keep the legacy arm in the historical folds (`changedFiles`, `foldTurnDetail`) until stored logs containing it are no longer read: those resolve recorded calls, not the current directory. |
-| The browser half resolves the pending-interaction status table through the `uiSession.sessionStatus` service when it exists, else through the `uiSession` field, and injects `uiSession.sessionStatus` so a newer profile waits for the status plugin. | rc.5 carries the table as a field on the `uiSession` service; master moved it to the separate `uiSession.sessionStatus` service (`@deepseek-ai/dsh-client-ui-session-status`), and a plugin reading it must inject the service. | The target release ships the separate service, so no supported host carries the table on `uiSession`. Then delete the field fallback and the `uiSession` injection. |
-| The cold-session surface fold reads `foldSurface` off the `@deepseek-ai/dsh-session` namespace and, only when that export is absent, dynamically imports `@deepseek-ai/dsh-session-store`. The store package is an optional peer and `engines.dsh` (`^0.2.2-rc.5`) is the install gate. | rc.5 exports `foldSurface` (and the `Session` class) from `@deepseek-ai/dsh-session`; master's Session split moved the fold and the class to `@deepseek-ai/dsh-session-store`, which rc.5 does not ship. A named import fails to link on the other generation. The optional peer lets a linked master installation resolve the store package without making rc.5's compatibility gate reject a required peer, and `engines.dsh` alone accepts both generations. | The target release contains the Session split. Then require `@deepseek-ai/dsh-session-store` as an ordinary peer, import `foldSurface` from it directly, and drop the namespace probe plus the optional-peer meta (keep `engines.dsh`, which is now the install gate). |
-| The model catalog RPC probes `models/catalog` first and falls back to `session/modelCatalog` on the API's unknown-endpoint 404. | rc.5 publishes the catalog only as `session/modelCatalog`; master moved it to the `models` Remote namespace (`models/catalog`), leaving `session/selectModel` in place. | The target release mounts `@deepseek-ai/dsh-api-settings-controller`, so no supported host lacks `models/catalog`. Then delete the fallback and the cached method name. |
+| The cold-session title read (`coldSessionTitle` in `index.ts`) asks `sessionProjections.getProjectionsFromCache(header, ['title'])`, then the same face with `acceptLowerFormatVersion: true`, and only then the projection cache's `cachedSnapshot` / `cachedPredecessorTitle`; every face is optional. | `0.3.0-alpha.1` removed the projection cache's read facades and moved the zero-I/O stored read to the registry; `0.2.3-alpha.4` has no registry face and still serves the cache faces. Without the registry arm a cold listing on master falls through to a whole-log fold per session — the `cold-sessions` predecessor-title spec fails there. | The target release serves `getProjectionsFromCache`. Then delete the cache faces and their optional-ness. |
+
+Retired when the floor moved from `dsh-v0.2.2-rc.5` to `dsh-v0.2.3-alpha.4`
+(each old row's "Retire when" condition was met; the release generation now
+carries what the previous master did):
+
+- `effectiveCwd` (the raw-log fallback) reads `workspace-root/change` alone.
+  Both supported hosts apply that one event for the current directory, so a
+  stored log whose only moves are legacy now reads as its header project —
+  the answer the host's own projection gives. The historical folds
+  (`changedFiles`, `foldTurnDetail`) keep the deprecated
+  `working-directory/change` arm: stored logs can still contain it, and they
+  resolve recorded calls against the directory in effect at each call.
+- The browser half reads the pending-interaction table from the
+  `uiSession.sessionStatus` service alone; the `uiSession` field fallback and
+  its injection are gone.
+- The cold-session surface fold imports `foldSurface` from
+  `@deepseek-ai/dsh-session-store` directly (an ordinary peer); the namespace
+  probe, the dynamic import, and the optional-peer meta are gone.
+- The model catalog RPC calls `models/catalog` alone; the
+  `session/modelCatalog` fallback and its cached method name are gone.
 
 No other release-specific accommodations are in the tree. The
 connection-auth route field, in-process RPC, client slot shape, settings op
-type, and client module-table wrapper were audited against rc.5 and
-`0.2.3-alpha.4`: they use APIs both generations have, or fields they ignore.
-The `sessionQuery.inspectSession` removal does not touch the bridge (it reads
-through `observeSession`); the system-message section update and the
-compaction-summary view change likewise do not reach it (it consumes its own
-listed event types and the `compaction/summary` event's `shadowedTokenCount`,
-not the Chat marker).
+type, and client module-table wrapper were re-audited against
+`0.2.3-alpha.4` and `0.3.0-alpha.1`: they use APIs both generations have, or
+fields they ignore. The master delta is the harness's
+`docs/upgrade-guide/v0.2.3-alpha.4/` — the only guide directory between the
+new target and master — and each item was checked against the surfaces the
+bridge uses:
 
-The alpha.3 client generation also moved the browser side. The shell and its
-bundles now run on React 19, so the client dev dependencies are React 19 and
-`@types/react` 19 (host code does not import React); rc.5's client
-declarations still compile against those types. `ui-slots`, `ui-primitives`,
-and `ui-dockkit` became `immediately` dynamic plugin packages whose `/client`
+- `session-state-map` and `projection-cache-cached-snapshot-options` — the
+  cold-title read above. `snapshot` is deprecated on master but still
+  forwards to `getProjections`, so one `snapshot` face serves both
+  generations.
+- `session-projection-publication` — the `onChanged` feed now publishes once
+  per driven event and once for a unit's first comparison; the bridge's frames
+  are idempotent or deduped (plan by serialized value), so it needs no arm.
+- `session-projection-stopped-units` — `ProjectionSnapshot` gained `meta` and
+  `error`, and a stopped unit no longer throws; the bridge reads `values` only.
+- `exec-host-rename` — `workspace-root/change`'s `data.environment` became
+  `data.host` and the `workingDirectoryEnvironment` / `toolEnvironment`
+  projections were renamed; the bridge reads neither (only
+  `workingDirectory`).
+- `working-directory-context-plugin` — the `Current working directory` line
+  moved to a new plugin the shipped bundles mount; the bridge reads the
+  projection, never the prompt.
+- `unrecorded-session-preset` — a session without a recorded preset records
+  one at its first Web turn; the bridge composes through
+  `agentPresets.resolve` / `mount` and never calls `agentPresets/select`.
+- `agent-creation-registry` and `declarative-agent-config` — the bridge
+  already creates and resumes through `ctx.agents`, and the integration
+  overlay declares no `agents:` row.
+
+Skipped because the bridge uses none of their surfaces:
+`session-data-service-binding`, `session-panel-activities-api`,
+`subagent-continuable-provider`, `forge-tool-missing-failure`,
+`forge-viewer-list-queries`, `pi-ai-1-9-model-catalog` (model ids only; the
+catalog is proxied verbatim), `deepseek-chat-import-bundle-retired`,
+`exec-host-ssh-bootstrap-settings`, `exec-host-ssh-node-runtime`,
+`ptc-bootstrap-protocol`, `app-cast-frame-rate`, `cua-macos-window-watches`,
+`cua-windows-user-active`.
+
+The client half tracks the harness's browser generation: the shell and its
+bundles run on React 19, so the client dev dependencies are React 19 and
+`@types/react` 19 (host code does not import React), and both supported
+generations' client declarations compile against those types. `ui-slots`,
+`ui-primitives`, and `ui-dockkit` are dynamic plugin packages whose `/client`
 subpath is the repository's recommended spelling, but the published root keeps
 the same declarations and the module-table entry, so the bridge keeps its
-package-root imports (rc.5 has no `/client` subpath for them). The replicated
-client build preset follows the new contract: a `<row>/client` import leaves
-the module table rather than being inlined, and `INLINE_SAFE` gained the new
-wire subpaths. The new `side` session origin is filtered from the roster and
-the default-target fallback like a subagent child, while an explicit id still
-resolves (a side conversation has no parent ownership). The host's new
+package-root imports. The replicated client build preset follows the harness
+preset (a `<row>/client` import leaves the module table rather than being
+inlined); `0.3.0-alpha.1` added
+`@deepseek-ai/dsh-session-reference/grammar` to `INLINE_SAFE` and the replica
+carries it. The `side` session origin is filtered from the roster and the
+default-target fallback like a subagent child, while an explicit id still
+resolves (a side conversation has no parent ownership). The host's
 plugin-compatibility gate reads `engines.dsh`, else the `@deepseek-ai/dsh-*`
-peers, with prereleases participating; the declared `^0.2.2-rc.5` floor
-accepts both supported generations.
+peers, with prereleases participating; the declared
+`^0.2.3-alpha.4 || ^0.3.0-alpha.1` accepts both supported lines, where the
+previous `^0.2.2-rc.5` caret refused master's minor line.
 
 The `engines.dsh` range is the declared install floor, not a tested matrix;
-the peer ranges declare module-resolution needs. This section is what has been
-verified.
+the peer ranges declare module-resolution needs and carry the same two lines.
+This section is what has been verified.
 
 **Verification** for the target and for master: `make build && make test`, then
 the integration suite against each checkout (`make integration-test` with
 `DSH_BRIDGE_DSH_COMMAND` and `DSH_BRIDGE_FIXTURE_CWD` pointing at it; see
 `integration/README.md`).
 
-Last verified 2026-12-08: rc.5 and `0.2.3-alpha.4` both green — integration
-Vitest 87/87 and the batch ERT 22/22 against each, `make build && make test`,
-a host/client typecheck against both trees' declarations, and a profile boot
-with the plugin both linked as a bundle and installed from the packed tarball
-(the install/activation paths that exposed the Session split) on both
-generations, including a cold-session detail read and the model catalog route
-on each.
+Last verified 2026-12-12: `0.2.3-alpha.4` and `0.3.0-alpha.1` both green —
+integration Vitest 87/87 and the batch ERT 22/22 against each, `make build &&
+make test` (Vitest 508/508, ERT 724/724), and a host/client typecheck against
+both trees' declarations. The packed-tarball profile install was not re-run in
+that pass (the `dsh-session-store` peer is now required and statically
+imported, so the acceptance walk's `dsh plugin add` on a clean profile is the
+check that still owes a run before publishing).
 
 ## Single-item detail inspector (implemented, optional)
 
@@ -289,11 +339,12 @@ and keeps reasoning off SSE.
 Ordered by recommended sequence, but out-of-sequence implementation is
 acceptable based on user needs. Harness seams (including the
 `agent/assistant-stream` publication) are verified against the compatibility
-target and master (see above); the peer floor remains `^0.2.0-rc.1`, while
-the dev dependencies are set to `^0.2.2-rc.2` and the matching vendor set
-(cordis 4.1.0, schemastery 3.19.0). The two
-ranges are deliberately not in lockstep — the peers are the
-compatibility floor, the dev dependencies the verified build target.
+target and master (see above); the peer floor remains `^0.2.0-rc.1`, widened
+to a union with `^0.3.0-alpha.1` for the master generation, while the dev
+dependencies are set to `^0.2.2-rc.2` and the matching vendor set (cordis
+4.1.0, schemastery 3.19.0). The two ranges are deliberately not in lockstep —
+the peers are the compatibility floor, the dev dependencies the verified build
+target.
 The model-selection install seam spans two host generations: before
 0.2.2-alpha.2 the bridge passes its selection ref, and from that release
 the Agent owns the selection and ignores the extra argument. Subagent
@@ -302,12 +353,14 @@ targetability is classified only by the Session header's
 ownership, and a historical fork's `parentSession` is not a subagent
 relation.
 
-Note: the in the versioning caret locks the minor, so `^0.2.0-rc.1` is
-`>=0.2.0-rc.1 <0.3.0` and admits every 0.2 prerelease while refusing
-the next minor line. The harness does not warn about a mismatch:
-`evaluatePluginCompatibility` makes every `@deepseek-ai/dsh-*` peer a
-hard `incompatible-version` refusal at install or enable, exemptible
-only per exact version.
+Note: a caret locks the minor, so `^0.2.0-rc.1` alone is
+`>=0.2.0-rc.1 <0.3.0` and admits every 0.2 prerelease while refusing the next
+minor line — which is why the master-generation bump adds `|| ^0.3.0-alpha.1`
+to the DSH peers and to `engines.dsh`. The harness does not warn about a
+mismatch: `evaluatePluginCompatibility` reads `engines.dsh` alone when the
+manifest declares it (the DSH peers are then ignored), and otherwise makes
+every `@deepseek-ai/dsh-*` peer a hard `incompatible-version` refusal at
+install or enable, exemptible only per exact version.
 
 ### 1. In-flight reasoning visibility (implemented)
 
