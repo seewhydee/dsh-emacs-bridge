@@ -144,8 +144,23 @@ describe('LaTeX SVG sanitizer', () => {
     expectRejected(`<svg ${NAMESPACE} viewBox="0 0 20 10" width="100%"><g/></svg>`, 'unsupported-layout')
   })
 
-  it('rejects nested SVG roots', () => {
-    expectRejected(svg('<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>'), 'unsupported-layout')
+  it('accepts nested SVG viewports with validated geometry', () => {
+    const result = expectAccepted(svg(
+      '<g><svg width="278" height="1200" x="27.5" y="-350"'
+      + ' viewBox="0 -148.6 278 1200"><path d="M0 0"/></svg></g>',
+    ))
+    // The nested geometry stays; the root's width and height still go.
+    expect(result.svg).toContain('width="278"')
+    expect(result.svg).toContain('height="1200"')
+    expect(result.svg).toContain('viewBox="0 -148.6 278 1200"')
+    expect(result.svg).not.toMatch(/^<svg[^>]*\b(width|height)="/)
+    expectRejected(svg('<svg width="1" height="1"><path d="M0 0"/></svg>'), 'unsupported-layout')
+    expectRejected(svg('<svg width="1" viewBox="0 0 1 1"><path d="M0 0"/></svg>'), 'unsupported-layout')
+    expectRejected(svg('<svg height="1" viewBox="0 0 1 1"><path d="M0 0"/></svg>'), 'unsupported-layout')
+    expectRejected(svg('<svg width="100%" height="1" viewBox="0 0 1 1"><path d="M0 0"/></svg>'), 'invalid')
+    expectRejected(svg('<svg width="1" height="1" viewBox="0 0 ten 1"><path d="M0 0"/></svg>'), 'invalid')
+    expectRejected(svg('<svg width="1" height="1" viewBox="0 0 0 1"><path d="M0 0"/></svg>'), 'invalid')
+    expectRejected(svg('<svg width="1" height="1" viewBox="0 0 1 1" onload="x"><path d="M0 0"/></svg>'), 'invalid')
   })
 
   it('requires exactly one root element', () => {
@@ -172,7 +187,10 @@ describe('LaTeX SVG sanitizer', () => {
   })
 
   it('is idempotent over its own output', () => {
-    const once = expectAccepted(svg('<defs><path id="a" d="M0 0"/></defs><use xlink:href="#a"/><g fill="red"><path d="M1 1"/></g>'))
+    const once = expectAccepted(svg(
+      '<defs><path id="a" d="M0 0"/></defs><use xlink:href="#a"/><g fill="red"><path d="M1 1"/>'
+      + '<svg width="10" height="20" x="1" y="2" viewBox="0 0 10 20"><path d="M0 0"/></svg></g>',
+    ))
     const twice = expectAccepted(once.svg)
     expect(twice.svg).toBe(once.svg)
     expect(twice.viewBox).toEqual(once.viewBox)

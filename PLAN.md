@@ -259,11 +259,13 @@ conversion. MathJax's SVG is re-parsed and rebuilt against a narrow allowlist
 references and validated paint, then returned with numeric root `viewBox`
 geometry or a stable failure reason. Fraction and root rules (`rect`), the
 empty space-glyph path, and bold/italic system-font runs are part of that
-accepted vocabulary; stretchy bars, braces, arrows, and delimiters emit nested
-SVG and stay source in v1. Request bounds live in `src/latex-protocol.ts`, as
-does the response bound, which measures the serialized JSON body (JSON
-escaping, ids, geometry, failures, envelope) rather than raw SVG lengths. The
-build refuses a bundle that would carry another library's license.
+accepted vocabulary. Stretchy bars, braces, arrows, and delimiters emit a
+nested `<svg>` viewport; its numeric width, height, and `viewBox` are
+validated and kept while the root's size is stripped for Emacs. Request bounds
+live in `src/latex-protocol.ts`, as does the response bound, which measures the
+serialized JSON body (JSON escaping, ids, geometry, failures, envelope) rather
+than raw SVG lengths. The build refuses a bundle that would carry another
+library's license.
 
 **Route and client (Phase 4).** `POST /dsh-bridge/latex/render` is a
 session-free bearer route: pure validation in `latex-protocol.ts` refuses extra
@@ -286,7 +288,7 @@ and byte bounds.
 
 **Overlay images (Phase 5).** The companion only renders when the display can
 actually show SVG images; a terminal or SVG-less build keeps the source and
-sends nothing. A reply is re-validated (one root, no nested SVG, the sanitized
+sends nothing. A reply is re-validated (a root SVG, the sanitized
 element/attribute vocabulary, internal hrefs, no declarations, numeric
 viewBox), sized from the buffer's effective default-face pixel height and the
 user scale, and given an inline ascent from the viewBox geometry (display math

@@ -110,8 +110,7 @@ describe('LaTeX renderer artifact', () => {
         expect(result.viewBox).toEqual(viewBoxOf(testCase.expect.rootViewBox as string))
         expect(result.svg).toMatch(/^<svg /)
         expect(result.svg.endsWith('</svg>')).toBe(true)
-        expect(result.svg.match(/<svg\b/g)).toHaveLength(1)
-        expect(result.svg).not.toMatch(/<svg[^>]*\b(width|height|style|role|focusable)="/)
+        expect(result.svg).not.toMatch(/^<svg[^>]*\b(width|height|style|role|focusable)="/)
         expect(result.svg).not.toMatch(/ class="| style="| data-/)
         const ids = new Set([...result.svg.matchAll(/ id="([^"]+)"/g)].map(match => match[1]))
         for (const match of result.svg.matchAll(/xlink:href="#([^"]+)"/g)) expect(ids.has(match[1])).toBe(true)
@@ -172,13 +171,24 @@ describe('LaTeX renderer artifact', () => {
       .toEqual({ id: 1, ok: false, error: 'parse' })
   })
 
-  it('keeps unsupported output layouts source-only', () => {
-    // Stretchy constructs emit a nested <svg>; v1 accepts exactly one root.
-    for (const tex of ['\\overline{AB}', '\\underline{x}', '\\overrightarrow{AB}', '\\overbrace{x+y}^{n}']) {
+  it('renders stretchy constructs whose glyphs use nested SVG', () => {
+    for (const tex of ['\\overline{AB}', '\\underline{x}', '\\overrightarrow{AB}', '\\overbrace{x+y}^{n}', '\\big|x\\big|']) {
       const result = renderer.renderLatexItem({ id: 1, tex, display: false })
-      expect(result.ok).toBe(false)
-      if (!result.ok) expect(result.error).toBe('unsupported-layout')
+      expectSuccess(result)
+      expect(result.svg.match(/<svg\b/g)?.length ?? 0).toBeGreaterThan(1)
     }
+    const big = renderer.renderLatexItem({
+      id: 1,
+      tex: '\\big|\\langle n|\\psi(t)\\rangle\\big|^2\n\\propto\n'
+        + '\\exp\\!\\left[-\\frac{(na-v_g(k_0)t)^2}{2\\sigma^2(t)}\\right],\n'
+        + '\\qquad\n'
+        + '\\sigma^2(t)=\\gamma+\\frac{\\hbar^2t^2}{4m^2\\gamma},',
+      display: true,
+    })
+    expectSuccess(big)
+  })
+
+  it('keeps unsupported output layouts source-only', () => {
     expect(renderer.renderLatexItem({ id: 1, tex: '\\begin{displaymath}x=1\\end{displaymath}', display: true }))
       .toEqual({ id: 1, ok: false, error: 'parse' })
   })

@@ -150,9 +150,16 @@ function convert(tex: string, display: boolean): string {
 // ---------------------------------------------------------------------------
 // Sanitizer
 
-/** Elements a sanitized equation may contain.  `<svg>` is handled separately
- * because a nested one is an unsupported layout, not an unknown element. */
+/** Elements a sanitized equation may contain.  `<svg>` is handled separately:
+ * the root carries the document geometry and namespaces, while a nested one
+ * positions one of MathJax's stretchy glyphs. */
 const SVG_ELEMENTS = new Set(['defs', 'g', 'path', 'rect', 'use', 'text'])
+
+/** Attributes kept on a nested `<svg>`.  Unlike the root's, its numeric
+ * width and height are part of the layout and stay; x and y position the
+ * viewport. */
+const NESTED_SVG_ATTRIBUTES: ReadonlySet<string> =
+  new Set(['viewBox', 'x', 'y', 'width', 'height'])
 
 /** Attributes kept per element, after the globally ignored ones are dropped.
  * This is the complete vocabulary the accepted MathJax output uses. */
@@ -302,12 +309,25 @@ function hasErrorMarker(root: LiteElement): boolean {
 function readViewBox(root: LiteElement): [number, number, number, number] {
   const raw = adaptor.getAttribute(root, 'viewBox')
   if (typeof raw !== 'string') reject('unsupported-layout')
+  const viewBox = viewBoxNumbers(raw)
+  if (viewBox === null) reject('unsupported-layout')
+  if (!validViewBox(viewBox)) reject('invalid')
+  return viewBox
+}
+
+/** Read a viewBox value as four numbers, or nil when it is malformed. */
+function viewBoxNumbers(raw: string): [number, number, number, number] | null {
   const parts = raw.trim().split(/[\s,]+/)
-  if (parts.length !== 4 || parts.some(part => !isFiniteNumber(part))) reject('unsupported-layout')
-  const [minX, minY, width, height] = parts.map(Number)
-  if (width <= 0 || height <= 0) reject('invalid')
-  if ([minX, minY, width, height].some(value => Math.abs(value) > MAX_LATEX_GEOMETRY)) reject('invalid')
+  if (parts.length !== 4 || parts.some(part => !isFiniteNumber(part))) return null
+  return parts.map(Number) as [number, number, number, number]
+}
+
+/** Whether a viewBox has positive extents within the accepted range. */
+function validViewBox(viewBox: [number, number, number, number]): boolean {
+  const [minX, minY, width, height] = viewBox
+  if (width <= 0 || height <= 0) return false
   return [minX, minY, width, height]
+    .every(value => Math.abs(value) <= MAX_LATEX_GEOMETRY)
 }
 
 /** Collect the ids internal `<use>` references may target. */
@@ -329,8 +349,11 @@ function collectIds(node: LiteElement, depth: number, state: WalkState): void {
 /** Validate one kept attribute's value. */
 function validateAttribute(name: string, value: string, state: WalkState): void {
   switch (name) {
-    case 'viewBox':
+    case 'viewBox': {
+      const viewBox = viewBoxNumbers(value)
+      if (viewBox === null || !validViewBox(viewBox)) reject('invalid')
       return
+    }
     case 'xmlns':
       if (value !== SVG_NS) reject('invalid')
       return
@@ -360,7 +383,7 @@ function validateAttribute(name: string, value: string, state: WalkState): void 
     }
     case 'x':
     case 'y':
-      if (!isFiniteNumber(value)) reject('invalid')
+      if (!isFiniteNumber(value) || Math.abs(Number(value)) > MAX_LATEX_GEOMETRY) reject('invalid')
       return
     case 'width':
     case 'height':
@@ -412,18 +435,16 @@ function cleanElement(node: LiteElement, root: boolean, depth: number, state: Wa
   state.nodes += 1
   if (state.nodes > MAX_SVG_NODES || depth > MAX_SVG_DEPTH) reject('invalid')
   const kind = adaptor.kind(node)
-  if (kind === 'svg') {
-    if (!root) reject('unsupported-layout')
-  } else if (!SVG_ELEMENTS.has(kind)) {
-    reject('invalid')
-  }
-  const allowed = ALLOWED_ATTRIBUTES[kind]
+  if (kind !== 'svg' && !SVG_ELEMENTS.has(kind)) reject('invalid')
+  const allowed = kind === 'svg' && !root
+    ? NESTED_SVG_ATTRIBUTES
+    : ALLOWED_ATTRIBUTES[kind]
   for (const { name, value } of adaptor.allAttributes(node)) {
     if (isIgnoredAttribute(name)) {
       adaptor.removeAttribute(node, name)
       continue
     }
-    if (kind === 'svg' && (name === 'width' || name === 'height')) {
+    if (root && kind === 'svg' && (name === 'width' || name === 'height')) {
       // Emacs owns the final pixel size; a percentage here marked tag output.
       if (String(value) === '100%') reject('unsupported-layout')
       adaptor.removeAttribute(node, name)
@@ -431,6 +452,12 @@ function cleanElement(node: LiteElement, root: boolean, depth: number, state: Wa
     }
     if (!allowed.has(name)) reject('invalid')
     validateAttribute(name, String(value), state)
+  }
+  if (kind === 'svg' && !root &&
+      (adaptor.getAttribute(node, 'viewBox') == null ||
+       adaptor.getAttribute(node, 'width') == null ||
+       adaptor.getAttribute(node, 'height') == null)) {
+    reject('unsupported-layout')
   }
   for (const child of adaptor.childNodes(node)) {
     const childKind = adaptor.kind(child)

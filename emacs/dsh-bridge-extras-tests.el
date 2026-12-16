@@ -1638,9 +1638,14 @@ span."
                  (concat "<!DOCTYPE svg>" valid)))
     (should-not (dsh-bridge--latex-svg-valid-p
                  (concat "<?xml-stylesheet href=\"x\"?>" valid)))
+    (should (dsh-bridge--latex-svg-valid-p
+             (dsh-bridge-extras-tests--latex-svg-with
+              (concat "<g><svg width=\"278\" height=\"1200\" x=\"27.5\""
+                      " y=\"-350\" viewBox=\"0 -148.6 278 1200\">"
+                      "<path d=\"M0 0\"/></svg></g>"))))
     (should-not (dsh-bridge--latex-svg-valid-p
                  (dsh-bridge-extras-tests--latex-svg-with
-                  "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")))
+                  "<svg width=\"1\" height=\"1\" viewBox=\"0 0 1 1\" onload=\"x\"><path d=\"M0 0\"/></svg>")))
     (should-not (dsh-bridge--latex-svg-valid-p
                  (dsh-bridge-extras-tests--latex-svg-with "<script>x</script>")))
     (should-not (dsh-bridge--latex-svg-valid-p

@@ -1498,16 +1498,6 @@ displayed."
         (when (and (= (length parts) 4) valid)
           (mapcar #'string-to-number parts))))))
 
-(defun dsh-bridge--latex-svg-element-count (svg element)
-  "Count opening ELEMENT tags in SVG."
-  (let ((start 0) (count 0)
-        (case-fold-search nil)
-        (regexp (concat "<" (regexp-quote element) "\\b")))
-    (while (string-match regexp svg start)
-      (setq count (1+ count)
-            start (match-end 0)))
-    count))
-
 (defun dsh-bridge--latex-svg-elements-ok-p (svg)
   "Whether SVG uses only allowed elements."
   (let ((start 0) (ok t) (case-fold-search nil))
@@ -1555,13 +1545,12 @@ displayed."
     t))
 
 (defun dsh-bridge--latex-svg-valid-p (svg)
-  "Whether SVG is a single safe root this client is willing to display."
+  "Whether SVG is safe for this client to display."
   (let ((case-fold-search nil))
     (and (stringp svg)
          (<= (string-bytes svg) dsh-bridge--latex-max-svg-bytes)
          (string-match-p "\\`<svg[ \t\n>]" svg)
          (string-match-p "</svg>[ \t\n]*\\'" svg)
-         (= (dsh-bridge--latex-svg-element-count svg "svg") 1)
          (let ((case-fold-search t))
            (not (string-match-p "<!DOCTYPE\\|<!ENTITY\\|<\\?" svg)))
          (dsh-bridge--latex-svg-elements-ok-p svg)
