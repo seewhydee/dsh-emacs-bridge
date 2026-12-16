@@ -2275,8 +2275,7 @@ for the new workspace."
      ;; name, that's a new workspace: read the directory for it.
      (t
       (let* ((dir (read-directory-name "Directory for new workspace: "
-				       (or (alist-get 'path default)
-					   default-directory)))
+				       default-directory))
 	     (path (expand-file-name dir)))
 	(unless (file-directory-p path)
 	  (user-error "Directory does not exist"))

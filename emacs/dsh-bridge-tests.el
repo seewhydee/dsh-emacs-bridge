@@ -6625,6 +6625,31 @@ before the empty-input branch."
                      (if (string-match-p "Which" prompt) "WS B — /c" "WS B"))))
           (should (equal (dsh-bridge--read-workspace "Workspace" nil) "w3")))))))
 
+(ert-deftest dsh-bridge-read-workspace-new-directory-defaults-to-buffer ()
+  "The new-workspace directory prompt starts at the invoking buffer's directory.
+The reference session's workspace supplies the default for the workspace
+prompt, not the starting directory for a different, new workspace."
+  (let* ((default-directory "/tmp/")
+         (captured nil)
+         (dsh-bridge--sessions-cache
+          '(((id . "s1") (workspace . "WS A") (workspaceId . "w1"))))
+         (workspaces '(((id . "w1") (title . "WS A") (path . "/workspace/a/")))))
+    (cl-letf (((symbol-function 'dsh-bridge--get-workspaces)
+               (lambda () workspaces))
+              ((symbol-function 'read-directory-name)
+               (lambda (_prompt dir &rest _)
+                 (setq captured dir)
+                 "/new/dir/"))
+              ;; Only the result path is a directory, so native compilation's
+              ;; own `file-directory-p' probes of temp files still see files.
+              ((symbol-function 'file-directory-p)
+               (lambda (dir) (equal dir "/new/dir/"))))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) "Fresh WS")))
+        (should (equal (dsh-bridge--read-workspace "Workspace" "s1")
+                       (cons "/new/dir/" "Fresh WS")))
+        (should (equal captured default-directory))))))
+
 (ert-deftest dsh-bridge-create-session-new-workspace-always-prompts-directory ()
   "A new workspace name always prompts for the workspace directory.
 An answer that happens to name an existing directory is a name like any
