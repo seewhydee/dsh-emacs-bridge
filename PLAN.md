@@ -42,12 +42,12 @@ protocol).
 
 **Target:** `dsh-v0.2.3-alpha.4` (`da0d9842537f4ce472691d53ad9467eaa5a0b0a8`,
 released 2026-12-05), checked out and built in `../deepseek-harness-release`.
-`master` is verified alongside it at `dsh-v0.3.0-alpha.1`
-(`741a7ae1a55f760398cf93ae3fd9dbd97cb07e90`, 2026-12-11).
+`master` is verified alongside it at version `0.3.0-rc.4`
+(`9e7a0955611d0ce6ad198b8b750cbb90ee1d120b`, 2026-12-17).
 
 | Accommodation | Why it exists | Retire when |
 |---|---|---|
-| The cold-session title read (`coldSessionTitle` in `index.ts`) asks `sessionProjections.getProjectionsFromCache(header, ['title'])`, then the same face with `acceptLowerFormatVersion: true`, and only then the projection cache's `cachedSnapshot` / `cachedPredecessorTitle`; every face is optional. | `0.3.0-alpha.1` removed the projection cache's read facades and moved the zero-I/O stored read to the registry; `0.2.3-alpha.4` has no registry face and still serves the cache faces. Without the registry arm a cold listing on master falls through to a whole-log fold per session — the `cold-sessions` predecessor-title spec fails there. | The target release serves `getProjectionsFromCache`. Then delete the cache faces and their optional-ness. |
+| The cold-session title read (`coldSessionTitle` in `index.ts`) asks `sessionProjections.getProjectionsFromCache(header, ['title'])`, then the same face with `acceptLowerFormatVersion: true`, and only then the projection cache's `cachedSnapshot` / `cachedPredecessorTitle`; every face is optional. | `0.3.0-alpha.1` removed the projection cache's read facades and moved the zero-I/O stored read to the registry (still the case in `0.3.0-rc.4`); `0.2.3-alpha.4` has no registry face and still serves the cache faces. Without the registry arm a cold listing on master falls through to a whole-log fold per session — the `cold-sessions` predecessor-title spec fails there. | The target release serves `getProjectionsFromCache`. Then delete the cache faces and their optional-ness. |
 
 Retired when the floor moved from `dsh-v0.2.2-rc.5` to `dsh-v0.2.3-alpha.4`
 (each old row's "Retire when" condition was met; the release generation now
@@ -72,11 +72,11 @@ carries what the previous master did):
 No other release-specific accommodations are in the tree. The
 connection-auth route field, in-process RPC, client slot shape, settings op
 type, and client module-table wrapper were re-audited against
-`0.2.3-alpha.4` and `0.3.0-alpha.1`: they use APIs both generations have, or
-fields they ignore. The master delta is the harness's
-`docs/upgrade-guide/v0.2.3-alpha.4/` — the only guide directory between the
-new target and master — and each item was checked against the surfaces the
-bridge uses:
+`0.2.3-alpha.4` and `0.3.0-rc.4`: they use APIs both generations have, or
+fields they ignore. The master delta spans the harness's
+`docs/upgrade-guide/` directories `v0.2.3-alpha.4/` through
+`v0.3.0-rc.3/`, and each item was checked against the surfaces the bridge
+uses. The `v0.2.3-alpha.4/` items were checked when the floor moved there:
 
 - `session-state-map` and `projection-cache-cached-snapshot-options` — the
   cold-title read above. `snapshot` is deprecated on master but still
@@ -110,6 +110,33 @@ catalog is proxied verbatim), `deepseek-chat-import-bundle-retired`,
 `ptc-bootstrap-protocol`, `app-cast-frame-rate`, `cua-macos-window-watches`,
 `cua-windows-user-active`.
 
+The `v0.3.0-alpha.1/` through `v0.3.0-rc.3/` items checked against the
+bridge's surfaces:
+
+- `agent-testing-register`, `chat-session-stats`, `chat-tools`,
+  `computer-use-skill`, `cua-default-enabled`, `cua-native-cleanup`,
+  `pi-ai-1-10-model-catalog`, `pi-image-dimensions`,
+  `session-persistence-fork-continuation`, `client-ui-rewind-removed`,
+  `cua-bundle-retired`, `workflow-ralph-removal` — skipped: the bridge uses
+  none of those surfaces. The browser half imports Chat for its slot types
+  only and reads `uiSession.sessionStatus`, never `ChatSnapshot.legacy`; the
+  model catalog is proxied verbatim; and the bridge never calls
+  `SessionPersistence.create` with `parentSource`.
+- `session-fork-origin-removed`, `session-fork-stored-cut` — used through
+  `sessionController.fork`: the route sends only `{ sessionId, atSeq }`,
+  never `origin`, and already maps `session/fork-unavailable` to 409. Its
+  completed-turn anchor check reads the stored log for a cold source, so a
+  stored crash closer is not inherited and an in-memory closer is not an
+  anchor; the route's contract is an existing `turn/end`.
+- `session-history-events` — skipped: the bridge reads stored logs through
+  `sessionPersistence` handles, never the removed `session/page` Remote.
+- `exec-host-allowed-hosts`, `exec-host-policy-rename`, `exec-host-workspaces`
+  — skipped: the bridge reads only the `workingDirectory` projection and
+  `workspace-root/change`'s directory; it calls no execution-host service, and
+  the rc.3 optional host argument to `workingDirectory.set` plus the event's
+  `host` field are ignored. The integration working-directory and workspace
+  specs pass.
+
 The client half tracks the harness's browser generation: the shell and its
 bundles run on React 19, so the client dev dependencies are React 19 and
 `@types/react` 19 (host code does not import React), and both supported
@@ -121,12 +148,13 @@ package-root imports. The replicated client build preset follows the harness
 preset (a `<row>/client` import leaves the module table rather than being
 inlined); `0.3.0-alpha.1` added
 `@deepseek-ai/dsh-session-reference/grammar` to `INLINE_SAFE` and the replica
-carries it. The `side` session origin is filtered from the roster and the
+carries it; the `INLINE_SAFE` replica remains byte-identical at `0.3.0-rc.4`.
+The `side` session origin is filtered from the roster and the
 default-target fallback like a subagent child, while an explicit id still
 resolves (a side conversation has no parent ownership). The host's
 plugin-compatibility gate reads `engines.dsh`, else the `@deepseek-ai/dsh-*`
 peers, with prereleases participating; the declared
-`^0.2.3-alpha.4 || ^0.3.0-alpha.1` accepts both supported lines, where the
+`^0.2.3-alpha.4 || ^0.3.0-rc.4` accepts both supported lines, where the
 previous `^0.2.2-rc.5` caret refused master's minor line.
 
 The `engines.dsh` range is the declared install floor, not a tested matrix;
@@ -138,9 +166,9 @@ the integration suite against each checkout (`make integration-test` with
 `DSH_BRIDGE_DSH_COMMAND` and `DSH_BRIDGE_FIXTURE_CWD` pointing at it; see
 `integration/README.md`).
 
-Last verified 2026-12-12: `0.2.3-alpha.4` and `0.3.0-alpha.1` both green —
+Last verified 2026-12-18: `0.2.3-alpha.4` and `0.3.0-rc.4` both green —
 integration Vitest 87/87 and the batch ERT 22/22 against each, `make build &&
-make test` (Vitest 508/508, ERT 724/724), and a host/client typecheck against
+make test` (Vitest 509/509, ERT 725/725), and a host/client typecheck against
 both trees' declarations. The packed-tarball profile install was not re-run in
 that pass (the `dsh-session-store` peer is now required and statically
 imported, so the acceptance walk's `dsh plugin add` on a clean profile is the
@@ -342,7 +370,7 @@ Ordered by recommended sequence, but out-of-sequence implementation is
 acceptable based on user needs. Harness seams (including the
 `agent/assistant-stream` publication) are verified against the compatibility
 target and master (see above); the peer floor remains `^0.2.0-rc.1`, widened
-to a union with `^0.3.0-alpha.1` for the master generation, while the dev
+to a union with `^0.3.0-rc.4` for the master generation, while the dev
 dependencies are set to `^0.2.2-rc.2` and the matching vendor set (cordis
 4.1.0, schemastery 3.19.0). The two ranges are deliberately not in lockstep —
 the peers are the compatibility floor, the dev dependencies the verified build
@@ -357,7 +385,7 @@ relation.
 
 Note: a caret locks the minor, so `^0.2.0-rc.1` alone is
 `>=0.2.0-rc.1 <0.3.0` and admits every 0.2 prerelease while refusing the next
-minor line — which is why the master-generation bump adds `|| ^0.3.0-alpha.1`
+minor line — which is why the master-generation bump adds `|| ^0.3.0-rc.4`
 to the DSH peers and to `engines.dsh`. The harness does not warn about a
 mismatch: `evaluatePluginCompatibility` reads `engines.dsh` alone when the
 manifest declares it (the DSH peers are then ignored), and otherwise makes
