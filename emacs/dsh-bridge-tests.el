@@ -1094,6 +1094,32 @@ prompt is prepared for s2 even when that focus is only advisory."
         (dsh-bridge-prompt))
       (should (equal prompted "s2")))))
 
+(ert-deftest dsh-bridge-prompt-prefix-selects-session ()
+  "C-u on `dsh-bridge-prompt' reads a session (current as default) and
+opens that session's prompt buffer."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge--sessions-cache nil)
+	(asked nil) (default nil) (popped nil))
+    (cl-letf (((symbol-function 'dsh-bridge--read-session-id)
+	       (lambda (prompt &optional def)
+		 (setq asked prompt default def)
+		 "s2"))
+	      ((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+	       #'ignore)
+	      ((symbol-function 'pop-to-buffer)
+	       (lambda (buffer &rest _) (setq popped buffer))))
+      (let ((current-prefix-arg '(4)))
+	(call-interactively #'dsh-bridge-prompt)))
+    (should asked)
+    (should (equal default "s1"))
+    (should (buffer-live-p popped))
+    (with-current-buffer popped
+      (should (derived-mode-p 'dsh-bridge-prompt-mode))
+      (should (equal (buffer-name) "*DSH-Prompt: s2*"))
+      (should (equal dsh-bridge--prompt-session "s2"))))
+  (dsh-bridge-test--kill-prompt-buffer))
+
 (ert-deftest dsh-bridge-header-indicator-passes-clicked-session ()
   "A header click passes the clicked window's session, not the menu focus.
 With the menu focused elsewhere, a plan/goal cell click still invokes the
@@ -1404,6 +1430,42 @@ reader signals rather than offering a non-session sentinel."
       (should (equal (dsh-bridge--read-session-id "Session: ") "s1")))
     (should (equal (all-completions "" table-seen) '("A")))))
 
+(ert-deftest dsh-bridge-read-session-id-default-title ()
+  "The current session's title is offered as the minibuffer default."
+  (let ((default-seen nil) (dsh-bridge-pinned-target nil))
+    (cl-letf (((symbol-function 'dsh-bridge--fetch-sessions)
+               (lambda ()
+                 (cons 200
+                       '(((id . "s1") (title . "Current") (live . t) (cwd . "/a"))
+                         ((id . "s2") (title . "Other") (live . t) (cwd . "/b"))))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt _table _pred _req _initial _hist &optional def)
+                 (setq default-seen def)
+                 "Current")))
+      (should (equal (dsh-bridge--read-session-id "Session: " "s1")
+                     "s1")))
+    (should (equal default-seen "Current"))))
+
+(ert-deftest dsh-bridge-read-session-id-default-disambiguates ()
+  "Accepting a shared default title still prompts to disambiguate."
+  (let ((default-seen nil) (answers '("Same" "WS-A"))
+	(dsh-bridge-pinned-target nil))
+    (cl-letf (((symbol-function 'dsh-bridge--fetch-sessions)
+               (lambda ()
+                 (cons 200
+                       '(((id . "s1") (title . "Same") (live . t)
+                          (cwd . "/a") (workspace . "WS-A"))
+                         ((id . "s2") (title . "Same") (live . t)
+                          (cwd . "/b") (workspace . "WS-B"))))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt _table &rest rest)
+                 (unless default-seen
+                   (setq default-seen (nth 4 rest)))
+                 (pop answers))))
+      (should (equal (dsh-bridge--read-session-id "Session: " "s1")
+                     "s1")))
+    (should (equal default-seen "Same"))))
+
 (ert-deftest dsh-bridge-read-session-id-disambiguates-duplicates ()
   "A shared title is one candidate that says how many sessions match;
 choosing it prompts for the distinguishing workspace, and the workspace
@@ -1499,7 +1561,8 @@ current buffer has no session of its own."
 
 (ert-deftest dsh-bridge-fetch-populates-output ()
   "Fetch writes the newest turn into the DSH-View buffer in `dsh-bridge-view-mode'."
-  (let ((dsh-bridge-pinned-target "s1"))
+  (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge-view-buffer-policy 'single))
     (cl-letf (((symbol-function 'dsh-bridge--http)
                (lambda (_method _path _payload)
                  (list nil
@@ -1523,7 +1586,8 @@ current buffer has no session of its own."
 (ert-deftest dsh-bridge-fetch-peek-labels-content-session ()
   "A peek/override fetch labels the output buffer with the content's session,
 not the pinned target."
-  (let ((dsh-bridge-pinned-target "s1"))
+  (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge-view-buffer-policy 'single))
     (cl-letf (((symbol-function 'dsh-bridge--http)
                (lambda (_method _path _payload)
                  (list nil
@@ -1552,6 +1616,7 @@ so the check must compare against t, not truthiness (a regression: a
                                     "\"running\":false}")
                             'idle)))
     (let ((dsh-bridge-pinned-target "s1")
+	  (dsh-bridge-view-buffer-policy 'single)
           (dsh-bridge--session-status nil))
       (cl-letf (((symbol-function 'dsh-bridge--http)
                  (lambda (_method _path _payload)
@@ -1563,7 +1628,8 @@ so the check must compare against t, not truthiness (a regression: a
 (ert-deftest dsh-bridge-fetch-running-turn-follows ()
   "A fetch whose newest turn is still running turns on following: the view
 then grows in place as further segments commit."
-  (let ((dsh-bridge-pinned-target "s1"))
+  (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge-view-buffer-policy 'single))
     (cl-letf (((symbol-function 'dsh-bridge--http)
                (lambda (_method _path _payload)
                  (list nil
@@ -1585,7 +1651,8 @@ then grows in place as further segments commit."
 
 (ert-deftest dsh-bridge-fetch-idle-turn-stays-snapshot ()
   "A fetch of a completed (idle) newest turn does not turn on following."
-  (let ((dsh-bridge-pinned-target "s1"))
+  (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge-view-buffer-policy 'single))
     (cl-letf (((symbol-function 'dsh-bridge--http)
                (lambda (_method _path _payload)
                  (list nil
@@ -1604,6 +1671,7 @@ then grows in place as further segments commit."
 cache entry, including the shown newest turn, so the position count and
 later incremental requests see every turn."
   (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge-view-buffer-policy 'single)
         (dsh-bridge--turns-cache nil))
     (cl-letf (((symbol-function 'dsh-bridge--http)
                (lambda (_method _path _payload)
@@ -1626,6 +1694,7 @@ later incremental requests see every turn."
 explicit target is not the host's resolution, so nothing is recorded."
   (dolist (case (list (cons nil t) (cons "s1" nil)))
     (let ((dsh-bridge-pinned-target (car case))
+	  (dsh-bridge-view-buffer-policy 'single)
           (dsh-bridge--last-resolved-active nil))
       (cl-letf (((symbol-function 'dsh-bridge--http)
                  (lambda (_method _path _payload)
@@ -1663,7 +1732,8 @@ not opened and no guessed target is used."
 
 (ert-deftest dsh-bridge-fetch-sets-output-directory ()
   "Fetch sets the output buffer's default-directory to the session cwd."
-  (let ((dsh-bridge-pinned-target "s1"))
+  (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge-view-buffer-policy 'single))
     (cl-letf (((symbol-function 'dsh-bridge--http)
                (lambda (_method _path _payload)
                  (list nil
@@ -1681,8 +1751,7 @@ not opened and no guessed target is used."
 
 (ert-deftest dsh-bridge-set-prompt-session-sets-directory ()
   "Binding the prompt buffer sets its default-directory from the cache."
-  (when (get-buffer dsh-bridge-prompt-buffer-name)
-    (kill-buffer dsh-bridge-prompt-buffer-name))
+  (dsh-bridge-test--kill-prompt-buffer)
   (let ((dsh-bridge--sessions-cache '(((id . "s1") (cwd . "/w/sess1") (live . t)))))
     (with-current-buffer (get-buffer-create dsh-bridge-prompt-buffer-name)
       (dsh-bridge-prompt-mode)
@@ -1690,7 +1759,7 @@ not opened and no guessed target is used."
                  #'ignore))
         (dsh-bridge-set-prompt-session "s1")
         (should (equal default-directory "/w/sess1/")))))
-  (kill-buffer dsh-bridge-prompt-buffer-name))
+  (dsh-bridge-test--kill-prompt-buffer))
 
 (ert-deftest dsh-bridge-set-prompt-session-requires-prompt-mode ()
   "`dsh-bridge-set-prompt-session' refuses to run outside DSH-Prompt buffers."
@@ -1699,8 +1768,7 @@ not opened and no guessed target is used."
 
 (ert-deftest dsh-bridge-pin-target-sets-prompt-directory ()
   "Setting the pinned target re-points an unbound prompt buffer's directory."
-  (when (get-buffer dsh-bridge-prompt-buffer-name)
-    (kill-buffer dsh-bridge-prompt-buffer-name))
+  (dsh-bridge-test--kill-prompt-buffer)
   (let ((dsh-bridge--sessions-cache '(((id . "s1") (cwd . "/w/sess1") (live . t))))
         (dsh-bridge-pinned-target nil))
     (cl-letf (((symbol-function 'dsh-bridge--fetch-sessions) (lambda () nil)))
@@ -1709,11 +1777,11 @@ not opened and no guessed target is used."
       (dsh-bridge-pin-target "s1")
       (with-current-buffer dsh-bridge-prompt-buffer-name
         (should (equal default-directory "/w/sess1/")))))
-  (kill-buffer dsh-bridge-prompt-buffer-name))
+  (dsh-bridge-test--kill-prompt-buffer))
 
 (ert-deftest dsh-bridge-prompt-mode-basics ()
   "The prompt mode derives from text-mode in a markdown-less environment and
-binds the compose keys plus fetch/set-session/list."
+binds the compose keys plus send, fetch, session switching, and listing."
   (with-temp-buffer
     (dsh-bridge-prompt-mode)
     (should (eq major-mode 'dsh-bridge-prompt-mode))
@@ -1721,6 +1789,10 @@ binds the compose keys plus fetch/set-session/list."
     (should (eq (car-safe header-line-format) :eval)))
   (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "C-c C-c"))
               #'dsh-bridge-send-and-exit))
+  (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "C-c C-s"))
+              #'dsh-bridge-send))
+  (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "C-c C-b"))
+              #'dsh-bridge-set-prompt-session))
   (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "C-c C-a"))
               #'dsh-bridge-attach-file))
   (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "C-c C-k"))
@@ -1729,8 +1801,6 @@ binds the compose keys plus fetch/set-session/list."
               #'dsh-bridge-fetch))
   (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "C-c C-m"))
               #'dsh-bridge-select-model))
-  (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "C-c C-s"))
-              #'dsh-bridge-set-prompt-session))
   (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "C-c C-l"))
               #'dsh-bridge-list-sessions))
   (should (eq (lookup-key dsh-bridge-prompt-mode-map (kbd "M-p"))
@@ -1943,7 +2013,7 @@ bare; the cache arms only predict what a target-less send would hit."
                                     (dsh-bridge--prompt-header-line)))))))
 
 (ert-deftest dsh-bridge-set-prompt-session-binds ()
-  "`C-c C-s' rebinds the current DSH-Prompt buffer's session."
+  "`C-c C-b' switches an empty prompt buffer to the chosen session."
   (let ((dsh-bridge-pinned-target "default"))
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
@@ -2033,19 +2103,18 @@ empty roster errors instead of yielding a follow-the-default binding."
   "A recorded send prepends the text and returns the buffer to the draft slot."
   (let ((dsh-bridge--prompt-history (list (list "s1" "old")))
         (dsh-bridge--last-sent nil))
-    (when (get-buffer dsh-bridge-prompt-buffer-name)
-      (kill-buffer dsh-bridge-prompt-buffer-name))
+    (dsh-bridge-test--kill-prompt-buffer)
     (let ((buf (get-buffer-create dsh-bridge-prompt-buffer-name)))
       (with-current-buffer buf
         (dsh-bridge-prompt-mode)
         (setq-local dsh-bridge--prompt-session "s1")
         (setq-local dsh-bridge--prompt-history-index 1))
-      (dsh-bridge--prompt-history-record-send "s1" "just sent")
+      (dsh-bridge--prompt-history-record-send "s1" "just sent" buf)
       (should (equal (cdr (assoc "s1" dsh-bridge--prompt-history))
                      (list "just sent" "old")))
       (with-current-buffer buf
         (should (null dsh-bridge--prompt-history-index)))
-      (kill-buffer buf))))
+      (dsh-bridge-test--kill-prompt-buffer))))
 
 (ert-deftest dsh-bridge-prompt-history-edited-blocks-walk ()
   "Editing a history entry blocks walking with a `user-error' until it is
@@ -2396,6 +2465,7 @@ the header totals come from the counts cache with no HTTP."
 
 (ert-deftest dsh-bridge-queue-changed-leaves-walking-buffer-alone ()
   "A queue-changed frame updates counts but never schedules a walking refetch."
+  (dsh-bridge-test--kill-prompt-buffer)
   (let ((dsh-bridge--session-queue-counts nil)
 	(dsh-bridge--prompt-pending
 	 (list (cons "s1"
@@ -2873,6 +2943,7 @@ No request is issued."
   "Run BODY with receive HTTP stubbed and the output buffer cleaned up."
   (declare (indent 0) (debug t))
   `(let ((dsh-bridge--turns-cache nil)
+	 (dsh-bridge-view-buffer-policy 'single)
          (dsh-bridge--sessions-cache nil)
          (dsh-bridge-test--receive-acked nil))
      (when (get-buffer dsh-bridge-view-buffer-name)
@@ -3211,6 +3282,15 @@ A test-local composition of the production body and suffix inserters."
 at EPOCH (default 0)."
   (list (cons "s1" (cons (or epoch 0) turns))))
 
+(defun dsh-bridge-test--kill-view-buffer ()
+  "Kill every live DSH-View buffer and the shared view buffer."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (eq major-mode 'dsh-bridge-view-mode)
+	(kill-buffer buffer))))
+  (let ((buffer (get-buffer dsh-bridge-view-buffer-name)))
+    (when (buffer-live-p buffer) (kill-buffer buffer))))
+
 (defun dsh-bridge-test--turns-response-alist (turns &optional epoch incremental)
   "A `/turns' response alist: TURNS (default the fixture list) at EPOCH
 (default 0), with INCREMENTAL true only when requested."
@@ -3369,6 +3449,7 @@ With the session idle, the same step keeps the plain follow fill."
   "Fetching a fresh turn resets turn navigation to rest: no mid-browse state,
 and the view is bound to the fetched turn's number."
   (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge-view-buffer-policy 'single)
         (dsh-bridge--turns-cache nil))
     (cl-letf (((symbol-function 'dsh-bridge--http)
                (lambda (_method _path _payload)
@@ -7014,6 +7095,41 @@ is what keeps a repurposed buffer's contents from being overwritten."
                          "user notes")))
       (kill-buffer buf))))
 
+(ert-deftest dsh-bridge-refresh-sessions-skips-fetch-without-buffers ()
+  "`dsh-bridge--refresh-sessions' does not fetch when no bridge buffer is open."
+  (dsh-bridge-test--kill-view-buffer)
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((sessions (get-buffer dsh-bridge-sessions-buffer-name)))
+    (when (buffer-live-p sessions) (kill-buffer sessions)))
+  (let ((fetched nil))
+    (cl-letf (((symbol-function 'dsh-bridge--fetch-sessions)
+	       (lambda () (setq fetched t) (cons 200 nil))))
+      (dsh-bridge--refresh-sessions))
+    (should-not fetched)))
+
+(ert-deftest dsh-bridge-refresh-sessions-fetches-and-repaints-sessions-buffer ()
+  "`dsh-bridge--refresh-sessions' fetches once, then repaints a live list."
+  (dsh-bridge-test--kill-view-buffer)
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((sessions (get-buffer dsh-bridge-sessions-buffer-name)))
+    (when (buffer-live-p sessions) (kill-buffer sessions)))
+  (let ((buffer (get-buffer-create dsh-bridge-sessions-buffer-name))
+	(calls 0))
+    (unwind-protect
+	(progn
+	  (with-current-buffer buffer
+	    (dsh-bridge-sessions-mode))
+	  (cl-letf (((symbol-function 'dsh-bridge--fetch-sessions)
+		     (lambda ()
+		       (setq calls (1+ calls))
+		       (cons 200 '(((id . "s1") (title . "T")
+				    (live . t) (lastActive . 1000)))))))
+	    (dsh-bridge--refresh-sessions))
+	  (should (= calls 1))
+	  (with-current-buffer buffer
+	    (should (equal (mapcar #'car tabulated-list-entries) '("s1")))))
+      (kill-buffer buffer))))
+
 ;;; Plugin availability: probe and install-state diagnosis
 
 (ert-deftest dsh-bridge-bridge-status-running ()
@@ -7694,6 +7810,7 @@ roster fetch, the view-opening `/turns' read, and the turn-complete refetch."
                    '("s1"))))
   ;; Opening a view: the snapshot says the turn that just began is over.
   (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge-view-buffer-policy 'single)
         (dsh-bridge--session-status nil)
         (dsh-bridge--status-revision nil)
         (dsh-bridge--turns-cache nil)
@@ -8353,6 +8470,7 @@ newest) turn, so only a genuinely newer turn's content replaces it."
     (dsh-bridge-prompt-mode)
     (setq-local dsh-bridge--prompt-session "s1")
     (let ((shown nil)
+	  (dsh-bridge-view-buffer-policy 'single)
           (dsh-bridge--turns-cache nil)
           (dsh-bridge--session-status nil))
       (cl-letf (((symbol-function 'pop-to-buffer) (lambda (&rest _) (setq shown t)))
@@ -8388,6 +8506,7 @@ its committed content is what the user should be watching."
                      (list (dsh-bridge-test--view-segment "streaming"))))
            (shown nil)
            (dsh-bridge--turns-cache nil)
+           (dsh-bridge-view-buffer-policy 'single)
            (dsh-bridge--session-status nil))
       (cl-letf (((symbol-function 'pop-to-buffer) (lambda (&rest _) (setq shown t)))
                 ((symbol-function 'dsh-bridge--request)
@@ -8423,6 +8542,7 @@ by its `startedAt'."
                       5002))
            (shown nil)
            (dsh-bridge--turns-cache nil)
+           (dsh-bridge-view-buffer-policy 'single)
            (dsh-bridge--session-status nil))
       (cl-letf (((symbol-function 'pop-to-buffer) (lambda (&rest _) (setq shown t)))
                 ((symbol-function 'dsh-bridge--request)
@@ -8458,6 +8578,7 @@ replace it (the regression guard for the fix above)."
                       2000))
            (shown nil)
            (dsh-bridge--turns-cache nil)
+           (dsh-bridge-view-buffer-policy 'single)
            (dsh-bridge--session-status nil))
       (cl-letf (((symbol-function 'pop-to-buffer) (lambda (&rest _) (setq shown t)))
                 ((symbol-function 'dsh-bridge--request)
@@ -8487,6 +8608,7 @@ it announced.  A view that already holds content needs no replay."
     (setq-local dsh-bridge--prompt-session "s1")
     (let* ((sent-at 5000)
            (dsh-bridge--turns-cache nil)
+           (dsh-bridge-view-buffer-policy 'single)
            (dsh-bridge--turns-changed-timers nil)
            (dsh-bridge--session-status nil)
            (replayed nil))
@@ -8510,6 +8632,7 @@ it announced.  A view that already holds content needs no replay."
            (finished (dsh-bridge-test--view-turn
                       1 5001 (list (dsh-bridge-test--view-segment "done")) 5002))
            (dsh-bridge--turns-cache nil)
+           (dsh-bridge-view-buffer-policy 'single)
            (dsh-bridge--turns-changed-timers nil)
            (dsh-bridge--session-status nil)
            (replayed nil))
@@ -10373,74 +10496,82 @@ re-renders the surfaces, and announces it."
 keeps an unsent draft (modified text) without asking, but silently
 erases text kept from a previous send (unmodified, already processed),
 so a fresh composition starts empty."
-  (when (get-buffer dsh-bridge-prompt-buffer-name)
-    (kill-buffer dsh-bridge-prompt-buffer-name))
+  (dsh-bridge-test--kill-prompt-buffer)
   (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore)
             ((symbol-function 'y-or-n-p) (lambda (_) (error "should not ask"))))
-    (with-current-buffer (dsh-bridge--prompt-buffer "s1")
-      (insert "unsent text"))
-    ;; An unsent (modified) draft is kept.
-    (should (eq (dsh-bridge--prompt-buffer "s1")
-                (get-buffer dsh-bridge-prompt-buffer-name)))
-    (with-current-buffer dsh-bridge-prompt-buffer-name
-      (should (equal (buffer-string) "unsent text"))
-      (set-buffer-modified-p nil))
-    ;; Text kept from a previous send (unmodified) is erased.
-    (dsh-bridge--prompt-buffer "s1")
-    (with-current-buffer dsh-bridge-prompt-buffer-name
-      (should (equal (buffer-string) ""))))
-  (kill-buffer dsh-bridge-prompt-buffer-name))
+    (let ((buf (dsh-bridge--prompt-buffer "s1")))
+      (with-current-buffer buf
+	(insert "unsent text"))
+      ;; An unsent (modified) draft is kept.
+      (should (eq (dsh-bridge--prompt-buffer "s1") buf))
+      (with-current-buffer buf
+	(should (equal (buffer-string) "unsent text"))
+	(set-buffer-modified-p nil))
+      ;; Text kept from a previous send (unmodified) is erased.
+      (dsh-bridge--prompt-buffer "s1")
+      (with-current-buffer buf
+	(should (equal (buffer-string) "")))))
+  (dsh-bridge-test--kill-prompt-buffer))
 
-(ert-deftest dsh-bridge-prompt-buffer-other-session-erase-rules ()
-  "Preparing the shared prompt buffer for another session erases its
-text: silently when unmodified (kept from a previous send, so it cannot
-be resent to the wrong session), and only after confirmation when it is
-an unsent draft; declining signals a `user-error' and leaves the buffer
-untouched."
-  (when (get-buffer dsh-bridge-prompt-buffer-name)
-    (kill-buffer dsh-bridge-prompt-buffer-name))
-  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
+(ert-deftest dsh-bridge-prompt-buffer-other-session-keeps-draft ()
+  "An unsent draft is never discarded when preparing another session.
+An unmodified buffer is reused and cleared silently.  A modified draft is
+left in a session-named buffer and a fresh session-named buffer is created
+for the other session, without asking for confirmation."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore)
+	    ((symbol-function 'y-or-n-p)
+	     (lambda (_) (error "should not ask"))))
     (with-current-buffer (dsh-bridge--prompt-buffer "s1")
       (insert "kept from a previous send")
       (set-buffer-modified-p nil))
-    ;; Unmodified text is erased without asking, and the buffer rebinds.
-    (cl-letf (((symbol-function 'y-or-n-p)
-               (lambda (_) (error "should not ask"))))
-      (dsh-bridge--prompt-buffer "s2"))
-    (with-current-buffer dsh-bridge-prompt-buffer-name
+    ;; Unmodified text is erased silently, and the buffer rebinds.
+    (with-current-buffer (dsh-bridge--prompt-buffer "s2")
       (should (equal (buffer-string) ""))
       (should (equal dsh-bridge--prompt-session "s2"))
       (insert "unsent text for s2"))
-    ;; An unsent draft asks; answering "no" signals a user-error and
-    ;; keeps the text and the binding.
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
-      (should-error (dsh-bridge--prompt-buffer "s1") :type 'user-error))
-    (with-current-buffer dsh-bridge-prompt-buffer-name
-      (should (equal (buffer-string) "unsent text for s2"))
-      (should (equal dsh-bridge--prompt-session "s2")))
-    ;; Answering "yes" erases and rebinds.
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
-      (dsh-bridge--prompt-buffer "s1"))
-    (with-current-buffer dsh-bridge-prompt-buffer-name
-      (should (equal (buffer-string) ""))
-      (should (equal dsh-bridge--prompt-session "s1"))))
-  (kill-buffer dsh-bridge-prompt-buffer-name))
+    ;; The modified s2 draft stays in its session-named buffer, and a
+    ;; fresh session-named buffer opens for s1.
+    (let ((new (dsh-bridge--prompt-buffer "s1"))
+	  (s2-buffer (get-buffer "*DSH-Prompt: s2*")))
+      (should-not (eq new s2-buffer))
+      (should (equal (buffer-name new) "*DSH-Prompt: s1*"))
+      (should (buffer-live-p s2-buffer))
+      (with-current-buffer new
+	(should (equal (buffer-string) ""))
+	(should (equal dsh-bridge--prompt-session "s1")))
+      (with-current-buffer s2-buffer
+	(should (equal (buffer-string) "unsent text for s2"))
+	(should (equal dsh-bridge--prompt-session "s2"))
+	(should (buffer-modified-p)))))
+  (dsh-bridge-test--kill-prompt-buffer))
 
 (ert-deftest dsh-bridge-prompt-buffer-reuses-renamed-buffer ()
-  "A renamed DSH-Prompt buffer bound to the session is reused, not replaced."
-  (when (get-buffer dsh-bridge-prompt-buffer-name)
-    (kill-buffer dsh-bridge-prompt-buffer-name))
+  "Selection ignores buffer names: an unmodified prompt buffer is reused
+for another session even when the user renamed it, while a draft is never
+reused and a fresh buffer is named for its session."
+  (dsh-bridge-test--kill-prompt-buffer)
   (with-current-buffer (get-buffer-create dsh-bridge-prompt-buffer-name)
     (dsh-bridge-prompt-mode)
     (setq-local dsh-bridge--prompt-session "s1")
     (rename-buffer "prompt-s1" t))
   (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
     (should (eq (dsh-bridge--prompt-buffer "s1") (get-buffer "prompt-s1")))
-    ;; A different session does not reuse it; it gets the canonical buffer.
-    (should (eq (dsh-bridge--prompt-buffer "s2")
-                (get-buffer dsh-bridge-prompt-buffer-name))))
-  (kill-buffer "prompt-s1")
-  (kill-buffer dsh-bridge-prompt-buffer-name))
+    ;; No draft: the same buffer is reused for s2.
+    (should (eq (dsh-bridge--prompt-buffer "s2") (get-buffer "prompt-s1")))
+    (with-current-buffer "prompt-s1"
+      (should (equal dsh-bridge--prompt-session "s2")))
+    ;; A draft there forces a fresh session-named buffer for s3.
+    (with-current-buffer "prompt-s1"
+      (insert "draft")
+      (set-buffer-modified-p t))
+    (let ((new (dsh-bridge--prompt-buffer "s3")))
+      (should-not (eq new (get-buffer "prompt-s1")))
+      (should (equal (buffer-name new) "*DSH-Prompt: s3*")))
+    (with-current-buffer "prompt-s1"
+      (should (equal dsh-bridge--prompt-session "s2"))
+      (should (equal (buffer-string) "draft"))))
+  (dsh-bridge-test--kill-prompt-buffer))
 
 (ert-deftest dsh-bridge-prompt-binds-effective-session ()
   "`dsh-bridge-prompt' prepares the prompt buffer for the current buffer's
@@ -13186,7 +13317,11 @@ Another session, an invisible report, or the option off does not."
     file))
 
 (defun dsh-bridge-test--kill-prompt-buffer ()
-  "Kill the shared DSH-Prompt buffer when it is live."
+  "Kill every live DSH-Prompt buffer."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (eq major-mode 'dsh-bridge-prompt-mode)
+	(kill-buffer buffer))))
   (let ((buffer (get-buffer dsh-bridge-prompt-buffer-name)))
     (when (buffer-live-p buffer) (kill-buffer buffer))))
 
@@ -13463,8 +13598,12 @@ bound to the invoking buffer's effective session, not to the default."
             (setq major-mode 'dsh-bridge-view-mode)
             (setq dsh-bridge--view-content-session "view-session-42")
             (dsh-bridge-attach-file (list file)))
-          (with-current-buffer dsh-bridge-prompt-buffer-name
-            (should (equal dsh-bridge--prompt-session "view-session-42"))))
+          (let ((prompt (dsh-bridge--prompt-buffer-bound-to
+			 "view-session-42")))
+	    (should prompt)
+	    (with-current-buffer prompt
+	      (should (equal dsh-bridge--prompt-session
+			     "view-session-42")))))
       (delete-file file)
       (dsh-bridge-test--kill-prompt-buffer))))
 
@@ -15419,6 +15558,956 @@ A dollar form instead closes at its first closer, so the same text renders."
   (let ((span (car (dsh-bridge-test--latex-spans "\\[\n  x  \n\\]"))))
     (should (equal (nth 5 span) "x"))
     (should (equal (nth 4 span) "\\[\n  x  \n\\]"))))
+
+;;; Multi-buffer DSH-View policy
+
+(ert-deftest dsh-bridge-view-policy-default-is-reuse-idle ()
+  "The default DSH-View buffer policy is `reuse-idle'."
+  (should (eq (default-value 'dsh-bridge-view-buffer-policy) 'reuse-idle)))
+
+(ert-deftest dsh-bridge-view-policy-reuses-existing-view ()
+  "Every policy reuses a view already showing the target session."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((view (generate-new-buffer "*DSH-View: existing*")))
+    (with-current-buffer view
+      (dsh-bridge-view-mode)
+      (setq-local dsh-bridge--view-content-session "s1"))
+    (unwind-protect
+	(dolist (policy '(single per-session reuse-idle))
+	  (let ((dsh-bridge-view-buffer-policy policy))
+	    (should (eq (dsh-bridge--view-buffer "s1") view))
+	    (should (equal (buffer-name view) "*DSH-View: existing*"))))
+      (dsh-bridge-test--kill-view-buffer))))
+
+(ert-deftest dsh-bridge-view-policy-shared-name-not-preserved ()
+  "Under a non-single policy, a shared-name view is renamed for its session."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'per-session)
+	(dsh-bridge--sessions-cache nil)
+	(shared (get-buffer-create dsh-bridge-view-buffer-name)))
+    (unwind-protect
+	(progn
+	  (with-current-buffer shared
+	    (dsh-bridge-view-mode)
+	    (setq-local dsh-bridge--view-content-session "s1"))
+	  (should (eq (dsh-bridge--view-buffer "s1") shared))
+	  (should (equal (buffer-name shared) "*DSH-View: s1*")))
+      (dsh-bridge-test--kill-view-buffer))))
+
+(ert-deftest dsh-bridge-view-policy-single-shared-and-preferred ()
+  "Under `single' a missing view retargets the shared buffer, while an
+existing session-named view of the target is preferred."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'single)
+	(turn (dsh-bridge-test--view-turn
+	       1 1000 (list (dsh-bridge-test--view-segment "reply")) 2000)))
+    ;; Create the session-named view first, so the shared buffer is the
+    ;; more recently created (and thus more recently listed) one.
+    (let ((dedicated (generate-new-buffer "*DSH-View: four*")))
+      (with-current-buffer dedicated
+	(dsh-bridge-view-mode)
+	(setq-local dsh-bridge--view-content-session "s4"))
+      (let ((shared (dsh-bridge--view-buffer "s1")))
+	(should (equal (buffer-name shared) dsh-bridge-view-buffer-name))
+	(with-current-buffer shared
+	  (dsh-bridge--view-fill "s1" turn nil t t))
+	(should (eq (dsh-bridge--view-buffer "s2") shared))
+	(with-current-buffer shared
+	  (dsh-bridge--view-fill "s2" turn nil t t)
+	  (should (equal dsh-bridge--view-content-session "s2")))
+	(should (equal (buffer-name shared) dsh-bridge-view-buffer-name))
+	;; An existing session-named view of the target wins over the shared
+	;; one, whatever buffer order says.
+	(with-current-buffer shared
+	  (dsh-bridge--view-fill "s4" turn nil t t))
+	(should (eq (dsh-bridge--view-buffer "s4") dedicated))
+	(with-current-buffer shared
+	  (should (equal dsh-bridge--view-content-session "s4"))))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-view-policy-per-session ()
+  "`per-session' creates and retains one session-named view per session,
+leaving shared and parked views of other sessions untouched."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'per-session)
+	(dsh-bridge--sessions-cache nil)
+	(shared (get-buffer-create dsh-bridge-view-buffer-name))
+	(parked (generate-new-buffer "*parked-s9*"))
+	(turn (dsh-bridge-test--view-turn
+	       1 1000 (list (dsh-bridge-test--view-segment "reply")) 2000)))
+    (with-current-buffer shared
+      (dsh-bridge-view-mode)
+      (setq-local dsh-bridge--view-content-session "s9"))
+    (with-current-buffer parked
+      (dsh-bridge-view-mode)
+      (setq-local dsh-bridge--view-content-session "s8"))
+    (let ((first (dsh-bridge--view-buffer "s1")))
+      (should-not (eq first shared))
+      (should-not (eq first parked))
+      (should (string-prefix-p "*DSH-View: s1" (buffer-name first)))
+      (with-current-buffer first
+	(dsh-bridge--view-fill "s1" turn nil t t))
+      ;; Reopening reuses that session's own view.
+      (should (eq (dsh-bridge--view-buffer "s1") first))
+      ;; A second session gets its own view; the first is untouched.
+      (let ((second (dsh-bridge--view-buffer "s2")))
+	(should-not (eq second first))
+	(should (string-prefix-p "*DSH-View: s2" (buffer-name second)))))
+    (with-current-buffer shared
+      (should (equal (buffer-name shared) dsh-bridge-view-buffer-name))
+      (should (equal dsh-bridge--view-content-session "s9")))
+    (with-current-buffer parked
+      (should (equal dsh-bridge--view-content-session "s8"))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-view-policy-reuse-idle-reuses-parked ()
+  "A hidden idle view of another session is retargeted and renamed when
+`reuse-idle' needs a view for a session that has none."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'reuse-idle)
+	(dsh-bridge--sessions-cache nil)
+	(turn (dsh-bridge-test--view-turn
+	       1 1000 (list (dsh-bridge-test--view-segment "reply")) 2000)))
+    (let ((parked (dsh-bridge--view-new "s9")))
+      (let ((result (dsh-bridge--view-for-session
+		     "s1" (list (cons 'sessionId "s1")
+				(cons 'turns (list turn))))))
+	(should (eq result parked))
+	(should (equal (buffer-name parked) "*DSH-View: s1*"))
+	(with-current-buffer parked
+	  (should (equal dsh-bridge--view-content-session "s1"))
+	  (should (string-match-p "reply" (buffer-string)))))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-view-policy-reuse-idle-renames-shared-parked ()
+  "A shared-name parked view is retargeted and renamed under `reuse-idle'."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'reuse-idle)
+	(dsh-bridge--sessions-cache nil)
+	(shared (get-buffer-create dsh-bridge-view-buffer-name)))
+    (unwind-protect
+	(progn
+	  (with-current-buffer shared
+	    (dsh-bridge-view-mode)
+	    (setq-local dsh-bridge--view-content-session "s9"))
+	  (should (eq (dsh-bridge--view-buffer "s1") shared))
+	  (should (equal (buffer-name shared) "*DSH-View: s1*")))
+      (dsh-bridge-test--kill-view-buffer))))
+
+(ert-deftest dsh-bridge-view-policy-reuse-idle-preserves-manual-name ()
+  "A parked view the user renamed is reused without renaming it again."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'reuse-idle)
+	(dsh-bridge--sessions-cache nil)
+	(turn (dsh-bridge-test--view-turn
+	       1 1000 (list (dsh-bridge-test--view-segment "reply")) 2000)))
+    (let ((parked (dsh-bridge--view-new "s9")))
+      (with-current-buffer parked
+	(rename-buffer "my-view" t))
+      (let ((result (dsh-bridge--view-for-session
+		     "s1" (list (cons 'sessionId "s1")
+				(cons 'turns (list turn))))))
+	(should (eq result parked))
+	(should (equal (buffer-name parked) "my-view"))
+	(with-current-buffer parked
+	  (should (equal dsh-bridge--view-content-session "s1"))))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-view-policy-reuse-idle-protects-views ()
+  "Turn-following, waiting, displayed, question-blocked, and
+approval-blocked views are never retargeted; a hidden idle view is reused
+once it is no longer protected."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'reuse-idle)
+	(dsh-bridge--sessions-cache nil))
+    (dolist (case '(follow waiting question approval))
+      (let ((dsh-bridge--pending-questions nil)
+	    (dsh-bridge--pending-approvals nil)
+	    (view (generate-new-buffer "*protected-view*")))
+	(with-current-buffer view
+	  (dsh-bridge-view-mode)
+	  (setq-local dsh-bridge--view-content-session "s9"))
+	(pcase case
+	  ('follow
+	   (with-current-buffer view
+	     (setq-local dsh-bridge--view-follow t)))
+	  ('waiting
+	   (with-current-buffer view
+	     (setq-local dsh-bridge--view-waiting t)))
+	  ('question
+	   (push (cons "s9" nil) dsh-bridge--pending-questions))
+	  ('approval
+	   (push (cons "s9" nil) dsh-bridge--pending-approvals)))
+	(let ((result (dsh-bridge--view-buffer "s1")))
+	  (should-not (eq result view))
+	  (should (string-prefix-p "*DSH-View:" (buffer-name result))))
+	(dsh-bridge-test--kill-view-buffer)))
+    ;; A view displayed in a window is protected even when otherwise idle.
+    (let* ((view (generate-new-buffer "*displayed-view*"))
+	   (window (selected-window))
+	   (old (window-buffer)))
+      (unwind-protect
+	  (progn
+	    (with-current-buffer view
+	      (dsh-bridge-view-mode)
+	      (setq-local dsh-bridge--view-content-session "s9"))
+	    (set-window-buffer window view)
+	    (let ((result (dsh-bridge--view-buffer "s1")))
+	      (should-not (eq result view))
+	      (should (string-prefix-p "*DSH-View:" (buffer-name result)))))
+	(set-window-buffer window old)))
+    ;; Unprotecting the follow state makes the view eligible for reuse.
+    (dsh-bridge-test--kill-view-buffer)
+    (let ((view (generate-new-buffer "*follow-then-idle*")))
+      (with-current-buffer view
+	(dsh-bridge-view-mode)
+	(setq-local dsh-bridge--view-content-session "s9")
+	(setq-local dsh-bridge--view-follow t))
+      (let ((other (dsh-bridge--view-buffer "s1")))
+	(should-not (eq other view))
+	(kill-buffer other))
+      (with-current-buffer view
+	(setq-local dsh-bridge--view-follow nil))
+      (should (eq (dsh-bridge--view-buffer "s2") view))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-view-policy-reuse-idle-no-parked ()
+  "With no parked view, `reuse-idle' creates a session-named view."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'reuse-idle)
+	(dsh-bridge--sessions-cache nil))
+    (let ((view (dsh-bridge--view-buffer "s1")))
+      (should (string-prefix-p "*DSH-View: s1" (buffer-name view)))
+      (should-not (equal (buffer-name view) dsh-bridge-view-buffer-name))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-view-dedicated-promotes-shared ()
+  "A dedicated view acquisition bypasses `single' and promotes an
+existing shared view of the target rather than duplicating it."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'single)
+	(dsh-bridge--sessions-cache nil)
+	(turn (dsh-bridge-test--view-turn
+	       1 1000 (list (dsh-bridge-test--view-segment "reply")) 2000)))
+    (let ((shared (dsh-bridge--view-buffer "s1")))
+      (with-current-buffer shared
+	(dsh-bridge--view-fill "s1" turn nil t t))
+      (let ((other (dsh-bridge--view-buffer "s2" t)))
+	(should-not (eq other shared))
+	(should (string-prefix-p "*DSH-View: s2" (buffer-name other))))
+      (let ((promoted (dsh-bridge--view-buffer "s1" t)))
+	(should (eq promoted shared))
+	(should (string-prefix-p "*DSH-View: s1" (buffer-name promoted)))
+	(should-not (equal (buffer-name promoted)
+			   dsh-bridge-view-buffer-name))))
+  (dsh-bridge-test--kill-view-buffer)))
+
+(ert-deftest dsh-bridge-fetch-prefix-prompts-and-dedicates ()
+  "C-u on fetch reads a session (current as default) and uses a dedicated view."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'single)
+	(dsh-bridge-pinned-target "s1")
+	(dsh-bridge--sessions-cache nil)
+	(dsh-bridge--turns-cache nil)
+	(dsh-bridge--status-revision nil)
+	(dsh-bridge--session-status nil)
+	(dsh-bridge--last-resolved-active nil)
+	(asked nil) (default nil))
+    (cl-letf (((symbol-function 'dsh-bridge--http)
+	       (lambda (&rest _)
+		 (list nil "{\"sessionId\":\"s1\",\"turns\":[]}" 200)))
+	      ((symbol-function 'pop-to-buffer) #'ignore)
+	      ((symbol-function 'dsh-bridge--read-session-id)
+	       (lambda (prompt &optional def)
+		 (setq asked prompt default def)
+		 "s1")))
+      (let ((current-prefix-arg '(4)))
+	(call-interactively #'dsh-bridge-fetch)))
+    (should asked)
+    (should (equal default "s1"))
+    (let ((view (dsh-bridge--session-view "s1")))
+      (should view)
+      (should (string-prefix-p "*DSH-View: s1" (buffer-name view)))
+      (should-not (equal (buffer-name view) dsh-bridge-view-buffer-name))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-peek-session-prefix-dedicates-row ()
+  "C-u f in DSH-Sessions uses the row's session with a dedicated view,
+without prompting for another session."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge-view-buffer-policy 'single)
+	(dsh-bridge--sessions-cache nil)
+	(dsh-bridge--turns-cache nil)
+	(dsh-bridge--status-revision nil)
+	(dsh-bridge--session-status nil)
+	(dsh-bridge--last-resolved-active nil))
+    (cl-letf (((symbol-function 'dsh-bridge--http)
+	       (lambda (&rest _)
+		 (list nil "{\"sessionId\":\"s1\",\"turns\":[]}" 200)))
+	      ((symbol-function 'pop-to-buffer) #'ignore)
+	      ((symbol-function 'dsh-bridge--session-at-point)
+	       (lambda () "s1"))
+	      ((symbol-function 'dsh-bridge--read-session-id)
+	       (lambda (&rest _) (ert-fail "must not prompt"))))
+      (with-temp-buffer
+	(dsh-bridge-sessions-mode)
+	(dsh-bridge-peek-session '(4))))
+    (let ((view (dsh-bridge--session-view "s1")))
+      (should view)
+      (should (string-prefix-p "*DSH-View: s1" (buffer-name view)))
+      (should-not (equal (buffer-name view)
+			 dsh-bridge-view-buffer-name))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-view-names-use-session-labels ()
+  "Session-named views take their label at creation; duplicate and
+untitled sessions still get distinct valid names."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((dsh-bridge--sessions-cache
+	 '(((id . "s1") (title . "Old") (live . t))
+	   ((id . "abcdef123456") (title . "Same") (live . t))
+	   ((id . "abcdef999999") (title . "Same") (live . t))
+	   ((id . "untitled")))))
+    (let ((view (dsh-bridge--view-new "s1")))
+      (should (equal (buffer-name view) "*DSH-View: Old*")))
+    (let ((one (dsh-bridge--view-new "abcdef123456"))
+	  (two (dsh-bridge--view-new "abcdef999999"))
+	  (untitled (dsh-bridge--view-new "untitled")))
+      (should (equal (buffer-name one) "*DSH-View: Same*"))
+      (should (equal (buffer-name two) "*DSH-View: Same*<2>"))
+      (should-not (equal (buffer-name one) (buffer-name two)))
+      (should (equal (buffer-name untitled)
+		     "*DSH-View: [Untitled Session]*"))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-sessions-changed-refreshes-view-title-without-sessions-buffer ()
+  "A view's displayed session label refreshes from a sessions-changed
+nudge with no sessions buffer open; its buffer name stays stable."
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((sessions (get-buffer dsh-bridge-sessions-buffer-name)))
+    (when (buffer-live-p sessions) (kill-buffer sessions)))
+  (let* ((dsh-bridge--sessions-cache '(((id . "s1") (title . "Old") (live . t))))
+	 (view (dsh-bridge--view-new "s1"))
+	 (dsh-bridge--session-status nil)
+	 (dsh-bridge--last-resolved-active nil)
+	 (dsh-bridge--sessions-changed-timer nil)
+	 (timers nil))
+    (cl-letf (((symbol-function 'run-at-time)
+	       (lambda (_secs _repeat fn &rest args)
+		 (push (cons fn args) timers)
+		 'fake-timer))
+	      ((symbol-function 'dsh-bridge--request)
+	       (lambda (_method _path _payload)
+		 (cons 200 (list (cons 'sessions
+				       '(((id . "s1") (title . "New")
+					  (live . t)))))))))
+      (dsh-bridge--notification-sessions-changed)
+      (should (= (length timers) 1))
+      (let ((timer (car timers)))
+	(apply (car timer) (cdr timer)))
+      (should (equal (dsh-bridge--session-label "s1") "New"))
+      (with-current-buffer view
+	(should (string-match-p " New" (dsh-bridge--view-header-line))))
+      (should (equal (buffer-name view) "*DSH-View: Old*"))))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-sessions-changed-debounces-without-buffers ()
+  "A sessions-changed nudge still debounces; the refresh then skips fetching
+when no sessions, view, or prompt buffer is open."
+  (dsh-bridge-test--kill-view-buffer)
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((sessions (get-buffer dsh-bridge-sessions-buffer-name)))
+    (when (buffer-live-p sessions) (kill-buffer sessions)))
+  (let ((dsh-bridge--sessions-changed-timer nil)
+	(timers nil)
+	(fetched nil))
+    (cl-letf (((symbol-function 'run-at-time)
+	       (lambda (_secs _repeat fn &rest args)
+		 (push (cons fn args) timers)
+		 'fake-timer))
+	      ((symbol-function 'dsh-bridge--fetch-sessions)
+	       (lambda () (setq fetched t) (cons 200 nil))))
+      (dsh-bridge--notification-sessions-changed)
+      (should (= (length timers) 1))
+      (let ((timer (car timers)))
+	(apply (car timer) (cdr timer)))
+      (should-not fetched)))
+  (dsh-bridge-test--kill-view-buffer))
+
+(ert-deftest dsh-bridge-sessions-changed-coalesces-without-postponing ()
+  "Frames in a burst share one refresh; a frame during it starts the next."
+  (dsh-bridge-test--kill-view-buffer)
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((sessions (get-buffer dsh-bridge-sessions-buffer-name)))
+    (when (buffer-live-p sessions) (kill-buffer sessions)))
+  (let* ((dsh-bridge--sessions-cache '(((id . "s1") (title . "Old") (live . t))))
+	 (dsh-bridge--session-status nil)
+	 (dsh-bridge--last-resolved-active nil)
+	 (dsh-bridge--sessions-changed-timer nil)
+	 (view (dsh-bridge--view-new "s1"))
+	 (timers nil)
+	 (fetches 0))
+    (cl-letf (((symbol-function 'run-at-time)
+	       (lambda (_secs _repeat fn &rest args)
+		 (push (cons fn args) timers)
+		 'fake-timer))
+	      ((symbol-function 'dsh-bridge--request)
+	       (lambda (&rest _)
+		 (setq fetches (1+ fetches))
+		 (when (= fetches 1)
+		   ;; A frame can arrive while the synchronous fetch waits.
+		   (dsh-bridge--notification-sessions-changed))
+		 (cons 200 (list (cons 'sessions
+				       '(((id . "s1") (title . "New")
+					  (live . t)))))))))
+      (dsh-bridge--notification-sessions-changed)
+      (dsh-bridge--notification-sessions-changed)
+      (should (= (length timers) 1))
+      (let ((timer (car timers)))
+	(apply (car timer) (cdr timer)))
+      (should (= fetches 1))
+      (should (= (length timers) 2))))
+  (dsh-bridge-test--kill-view-buffer))
+
+;;; Multi-buffer DSH-Prompt state and naming
+
+(ert-deftest dsh-bridge-prompt-open-leaves-other-draft ()
+  "Opening another session with a modified draft leaves that draft alone
+and starts a separate buffer, without asking."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore)
+	    ((symbol-function 'y-or-n-p)
+	     (lambda (&rest _) (error "should not ask"))))
+    (let ((first (dsh-bridge--prompt-buffer "s1")))
+      (let ((second (with-current-buffer first
+		      (insert "draft one")
+		      (set-buffer-modified-p t)
+		      (dsh-bridge--prompt-buffer "s2"))))
+	(should-not (eq first second))
+	(should (equal (buffer-name first) "*DSH-Prompt: s1*"))
+	(should (equal (buffer-name second) "*DSH-Prompt: s2*"))
+	 (with-current-buffer first
+	   (should (equal (buffer-string) "draft one"))
+	   (should (equal dsh-bridge--prompt-session "s1"))
+	   (should (buffer-modified-p)))
+	 (with-current-buffer second
+	   (should (equal dsh-bridge--prompt-session "s2"))
+	   (should (equal (buffer-string) ""))))))
+  (dsh-bridge-test--kill-prompt-buffer))
+
+(ert-deftest dsh-bridge-prompt-open-leaves-stashed-draft ()
+  "A draft stashed behind a history walk is not discarded when another
+session is opened."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore)
+	    ((symbol-function 'y-or-n-p)
+	     (lambda (&rest _) (error "should not ask"))))
+    (let ((first (dsh-bridge--prompt-buffer "s1")))
+      (let ((second (with-current-buffer first
+		      (insert "history text")
+		      (set-buffer-modified-p nil)
+		      (setq-local dsh-bridge--prompt-history-index 0)
+		      (setq-local dsh-bridge--prompt-draft "hidden draft")
+		      (setq-local dsh-bridge--prompt-pending-snapshot
+				'(((id . "m1"))))
+		      (dsh-bridge--prompt-buffer "s2"))))
+	(should-not (eq first second))
+	(with-current-buffer first
+	  (should (equal (buffer-string) "history text"))
+	  (should (equal dsh-bridge--prompt-draft "hidden draft"))
+	  (should (equal dsh-bridge--prompt-history-index 0))
+	  (should (null (buffer-modified-p))))
+	(with-current-buffer second
+	  (should (equal dsh-bridge--prompt-session "s2"))))))
+  (dsh-bridge-test--kill-prompt-buffer))
+
+(ert-deftest dsh-bridge-prompt-reopen-restores-stashed-draft ()
+  "Reopening the same session restores a stashed draft and ends the walk."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
+    (let ((buf (dsh-bridge--prompt-buffer "s1")))
+      (with-current-buffer buf
+	(insert "history text")
+	(set-buffer-modified-p nil)
+	(setq-local dsh-bridge--prompt-history-index 0)
+	(setq-local dsh-bridge--prompt-draft "hidden draft"))
+      (should (eq (dsh-bridge--prompt-buffer "s1") buf))
+      (with-current-buffer buf
+	(should (equal (buffer-string) "hidden draft"))
+	(should (buffer-modified-p))
+	(should (null dsh-bridge--prompt-history-index))
+	(should (null dsh-bridge--prompt-draft)))))
+  (dsh-bridge-test--kill-prompt-buffer))
+
+(ert-deftest dsh-bridge-prompt-hybrid-stash-is-a-draft ()
+  "A legacy hybrid state (no history index, unmodified text, non-empty
+stash) counts as a draft and restores the stash on reopening."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
+    (let ((buf (get-buffer-create dsh-bridge-prompt-buffer-name)))
+      (with-current-buffer buf
+	(dsh-bridge-prompt-mode)
+	(setq-local dsh-bridge--prompt-session "s1")
+	(setq-local dsh-bridge--prompt-history-index nil)
+	(setq-local dsh-bridge--prompt-draft "hidden draft")
+	(insert "history text")
+	(set-buffer-modified-p nil)
+	(should (dsh-bridge--prompt-draft-p)))
+      (should (eq (dsh-bridge--prompt-buffer "s1") buf))
+      (with-current-buffer buf
+	(should (equal (buffer-string) "hidden draft"))
+	(should (buffer-modified-p))
+	(should (null dsh-bridge--prompt-history-index))
+	(should (null dsh-bridge--prompt-draft)))))
+  (dsh-bridge-test--kill-prompt-buffer))
+
+(ert-deftest dsh-bridge-prompt-reuses-pristine-history ()
+  "A pristine history view with no unsent text is reusable and retargeted,
+with its old history text erased."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
+    (let ((buf (dsh-bridge--prompt-buffer "s1")))
+      (with-current-buffer buf
+	(insert "history text")
+	(set-buffer-modified-p nil)
+	(setq-local dsh-bridge--prompt-history-index 0))
+      (let ((reused (dsh-bridge--prompt-buffer "s2")))
+	(should (eq reused buf))
+	(with-current-buffer reused
+	  (should (equal (buffer-string) ""))
+	  (should (equal dsh-bridge--prompt-session "s2"))
+	  (should (null dsh-bridge--prompt-history-index))))))
+  (dsh-bridge-test--kill-prompt-buffer))
+
+(ert-deftest dsh-bridge-prompt-set-session-switches-to-existing ()
+  "`C-c C-b' with a stashed draft and an existing target buffer switches
+to that buffer and leaves the current buffer untouched."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((current (generate-new-buffer "*current-s1*"))
+	(target (generate-new-buffer "*target-s2*")))
+    (unwind-protect
+	(progn
+	  (with-current-buffer current
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s1")
+	    (setq-local dsh-bridge--prompt-history-index 0)
+	    (setq-local dsh-bridge--prompt-draft "stash")
+	    (insert "history")
+	    (set-buffer-modified-p nil))
+	  (with-current-buffer target
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s2")
+	    (insert "target draft"))
+	  (let ((switched nil))
+	    (cl-letf (((symbol-function 'pop-to-buffer)
+		       (lambda (buffer &rest _) (setq switched buffer)))
+		      ((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		       #'ignore))
+	      (with-current-buffer current
+		(dsh-bridge-set-prompt-session "s2")))
+	    (should (eq switched target))
+	    (with-current-buffer current
+	      (should (equal (buffer-string) "history"))
+	      (should (equal dsh-bridge--prompt-session "s1"))
+	      (should (equal dsh-bridge--prompt-draft "stash"))
+	      (should (equal dsh-bridge--prompt-history-index 0)))))
+      (kill-buffer current)
+      (kill-buffer target))))
+
+(ert-deftest dsh-bridge-prompt-set-session-keeps-current-draft ()
+  "`C-c C-b' with a stashed draft and no target buffer keeps the draft in
+its buffer and opens a prompt buffer for the target session."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((buf (generate-new-buffer "*current-s1*")))
+    (unwind-protect
+	(progn
+	  (with-current-buffer buf
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s1")
+	    (setq-local dsh-bridge--prompt-history-index 0)
+	    (setq-local dsh-bridge--prompt-draft "stash")
+	    (insert "history")
+	    (set-buffer-modified-p nil))
+	  (let ((opened nil))
+	    (cl-letf (((symbol-function 'pop-to-buffer)
+		       (lambda (buffer &rest _) (setq opened buffer)))
+		      ((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		       #'ignore))
+	      (with-current-buffer buf
+		(dsh-bridge-set-prompt-session "s2")))
+	    (should (buffer-live-p opened))
+	    (should-not (eq opened buf))
+	    (with-current-buffer opened
+	      (should (equal dsh-bridge--prompt-session "s2"))
+	      (should (equal (buffer-string) ""))))
+	  (with-current-buffer buf
+	    (should (equal dsh-bridge--prompt-session "s1"))
+	    (should (equal (buffer-string) "history"))
+	    (should (equal dsh-bridge--prompt-draft "stash"))
+	    (should (equal dsh-bridge--prompt-history-index 0))
+	    (should-not (buffer-modified-p))))
+      (kill-buffer buf))))
+
+(ert-deftest dsh-bridge-prompt-send-resets-only-sender ()
+  "Sending from one prompt buffer resets only that buffer; a peer prompt
+buffer resolving to the same session keeps its walk and stash."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let* ((dsh-bridge-pinned-target "s1")
+	 (dsh-bridge--prompt-history nil)
+	 (dsh-bridge--last-sent nil)
+	 (dsh-bridge--session-status nil)
+	 (dsh-bridge--sessions-cache nil)
+	 (peer (generate-new-buffer "*follow-pin-peer*"))
+	 (sender (generate-new-buffer "*sender-s1*")))
+    (unwind-protect
+	(progn
+	  (with-current-buffer peer
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session nil)
+	    (setq-local dsh-bridge--prompt-history-session "s1")
+	    (setq-local dsh-bridge--prompt-history-index 1)
+	    (setq-local dsh-bridge--prompt-draft "peer stash")
+	    (setq-local dsh-bridge--prompt-pending-snapshot '(((id . "p"))))
+	    (insert "peer history")
+	    (set-buffer-modified-p nil))
+	  (with-current-buffer sender
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s1")
+	    (setq-local dsh-bridge--prompt-history-session "s1")
+	    (setq-local dsh-bridge--prompt-history-index 1)
+	    (setq-local dsh-bridge--prompt-draft "sender stash")
+	    (setq-local dsh-bridge--prompt-pending-snapshot '(((id . "s"))))
+	    (insert "hello")
+	    (cl-letf (((symbol-function 'dsh-bridge--http)
+		       (lambda (&rest _)
+			 (list nil "{\"sessionId\":\"s1\"}" 200)))
+		      ((symbol-function 'message) #'ignore))
+	      (dsh-bridge-send-text "hello")))
+	  (with-current-buffer sender
+	    (should (null dsh-bridge--prompt-history-index))
+	    (should (null dsh-bridge--prompt-draft))
+	    (should (null dsh-bridge--prompt-pending-snapshot)))
+	  (with-current-buffer peer
+	    (should (equal dsh-bridge--prompt-history-index 1))
+	    (should (equal dsh-bridge--prompt-draft "peer stash"))
+	    (should (equal dsh-bridge--prompt-pending-snapshot '(((id . "p")))))
+	    (should (equal (buffer-string) "peer history")))
+	  (should (equal (cdr (assoc "s1" dsh-bridge--prompt-history))
+			 (list "hello"))))
+      (kill-buffer peer)
+      (kill-buffer sender))))
+
+(ert-deftest dsh-bridge-lazy-send-respects-existing-explicit-prompt ()
+  "A target-less send in a nil-bound prompt buffer does not bind itself to
+the returned session when an explicit prompt buffer already exists for it."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((peer (generate-new-buffer "*explicit-s1*"))
+	(sender nil)
+	(exit-buffer nil))
+    (unwind-protect
+	(progn
+	  (with-current-buffer peer
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s1")
+	    (insert "peer draft")
+	    (set-buffer-modified-p t))
+	  (setq sender (get-buffer-create dsh-bridge-prompt-buffer-name))
+	  (with-current-buffer sender
+	    (dsh-bridge-prompt-mode)
+	    (insert "hello"))
+	  (let ((dsh-bridge-pinned-target nil)
+		(dsh-bridge-prompt-resend-confirm nil)
+		(dsh-bridge--last-sent nil)
+		(dsh-bridge--session-status nil)
+		(dsh-bridge--sessions-cache nil)
+		(dsh-bridge--session-models nil)
+		(dsh-bridge--session-context nil))
+	    (cl-letf (((symbol-function 'dsh-bridge--http)
+		       (lambda (&rest _)
+			 (list nil "{\"sessionId\":\"s1\"}" 200)))
+		      ((symbol-function 'dsh-bridge--prompt-exit)
+		       (lambda (&rest _)
+			 (setq exit-buffer (current-buffer))))
+		      ((symbol-function 'message) #'ignore))
+	      (with-current-buffer sender
+		(dsh-bridge-send-and-exit))))
+	  (should (eq exit-buffer sender))
+	  (with-current-buffer sender
+	    (should (null dsh-bridge--prompt-session)))
+	  (with-current-buffer peer
+	    (should (equal dsh-bridge--prompt-session "s1"))
+	    (should (equal (buffer-string) "peer draft"))
+	    (should (buffer-modified-p))))
+      (dsh-bridge-test--kill-prompt-buffer))))
+
+(ert-deftest dsh-bridge-prompt-pending-invalidation-restores-draft ()
+  "Invalidating pending walks normalizes a hidden stash back into the
+buffer, so the draft survives and is not reused for another session."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((peer (generate-new-buffer "*peer-walk*"))
+	(current (generate-new-buffer "*current-buffer*")))
+    (unwind-protect
+	(progn
+	  (with-current-buffer peer
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s1")
+	    (setq-local dsh-bridge--prompt-history-session "s1")
+	    (setq-local dsh-bridge--prompt-history-index 0)
+	    (setq-local dsh-bridge--prompt-draft "hidden")
+	    (setq-local dsh-bridge--prompt-pending-snapshot '(((id . "m1"))))
+	    (insert "history")
+	    (set-buffer-modified-p nil))
+	  (with-current-buffer current
+	    (dsh-bridge--prompt-pending-invalidate-others "s1"))
+	  (with-current-buffer peer
+	    (should (equal (buffer-string) "hidden"))
+	    (should (buffer-modified-p))
+	    (should (null dsh-bridge--prompt-history-index))
+	    (should (null dsh-bridge--prompt-draft))
+	    (should (null dsh-bridge--prompt-pending-snapshot)))
+	  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		     #'ignore))
+	    (let ((other (dsh-bridge--prompt-buffer "s2")))
+	      (should-not (eq other peer))
+	      (with-current-buffer peer
+		(should (equal (buffer-string) "hidden"))))))
+      (kill-buffer peer)
+      (kill-buffer current))
+    (dsh-bridge-test--kill-prompt-buffer)))
+
+(ert-deftest dsh-bridge-prompt-pending-invalidation-keeps-edited-draft ()
+  "An edited history entry survives pending-queue invalidation as the
+visible active draft."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((peer (generate-new-buffer "*peer-edited*"))
+	(current (generate-new-buffer "*current-buffer*")))
+    (unwind-protect
+	(progn
+	  (with-current-buffer peer
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s1")
+	    (setq-local dsh-bridge--prompt-history-session "s1")
+	    (setq-local dsh-bridge--prompt-history-index 0)
+	    (setq-local dsh-bridge--prompt-draft "stash")
+	    (setq-local dsh-bridge--prompt-pending-snapshot '(((id . "m1"))))
+	    (insert "edited")
+	    (set-buffer-modified-p t))
+	  (with-current-buffer current
+	    (dsh-bridge--prompt-pending-invalidate-others "s1"))
+	  (with-current-buffer peer
+	    (should (equal (buffer-string) "edited"))
+	    (should (buffer-modified-p))
+	    (should (null dsh-bridge--prompt-history-index))
+	    (should (null dsh-bridge--prompt-pending-snapshot))))
+      (kill-buffer peer)
+      (kill-buffer current))))
+
+(ert-deftest dsh-bridge-prompt-pending-refresh-updates-both-bindings ()
+  "A pending refresh updates every at-draft prompt buffer resolving to the
+session, including a nil-binding and an explicit-session buffer, with one
+history fetch."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge--prompt-history nil)
+	(dsh-bridge--prompt-pending nil)
+	(dsh-bridge--session-queue-counts nil)
+	(dsh-bridge--prompt-pending-timers nil)
+	(requests 0)
+	(follow (generate-new-buffer "*follow-pin-draft*"))
+	(explicit (generate-new-buffer "*explicit-s1-draft*")))
+    (unwind-protect
+	(progn
+	  (with-current-buffer follow
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session nil)
+	    (insert "follow draft"))
+	  (with-current-buffer explicit
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s1")
+	    (insert "explicit draft"))
+	  (cl-letf (((symbol-function 'dsh-bridge--request)
+		     (lambda (&rest _)
+		       (setq requests (1+ requests))
+		       (cons 200 (list (cons 'sessionId "s1")
+				       (cons 'prompts (list "new" "old"))
+				       (cons 'pending nil))))))
+	    (dsh-bridge--prompt-pending-refresh "s1"))
+	  (should (= requests 1))
+	  (with-current-buffer follow
+	    (should (equal dsh-bridge--prompt-history-session "s1"))
+	    (should (equal (buffer-string) "follow draft")))
+	  (with-current-buffer explicit
+	    (should (equal dsh-bridge--prompt-history-session "s1"))
+	    (should (equal (buffer-string) "explicit draft"))))
+      (kill-buffer follow)
+      (kill-buffer explicit)))
+  (dsh-bridge-test--kill-prompt-buffer))
+
+(ert-deftest dsh-bridge-send-stays-in-buffer ()
+  "`C-c C-s' sends the prompt but leaves the buffer current and unmodified.
+Unlike `dsh-bridge-send-and-exit', no view is opened and the buffer is
+not buried."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (dsh-bridge-test--kill-view-buffer)
+  (let ((buf (generate-new-buffer "*send-stay-s1*"))
+	(dsh-bridge--session-status nil)
+	(dsh-bridge--sessions-cache nil)
+	(dsh-bridge-prompt-resend-confirm nil)
+	(dsh-bridge--last-sent nil)
+	(sent nil)
+	(exited nil))
+    (unwind-protect
+	(progn
+	  (with-current-buffer buf
+	    (dsh-bridge-prompt-mode)
+	    (setq-local dsh-bridge--prompt-session "s1")
+	    (insert "hello")
+	    (cl-letf (((symbol-function 'dsh-bridge--http)
+		       (lambda (&rest _)
+			 (setq sent t)
+			 (list nil "{\"sessionId\":\"s1\"}" 200)))
+		      ((symbol-function 'dsh-bridge--prompt-exit)
+		       (lambda (&rest _) (setq exited t)))
+		      ((symbol-function 'message) #'ignore))
+	      (dsh-bridge-send))
+	    (should sent)
+	    (should-not exited)
+	    (should (eq (current-buffer) buf))
+	    (should (equal (buffer-string) "hello"))
+	    (should-not (buffer-modified-p))
+	    (should (equal dsh-bridge--prompt-session "s1"))))
+      (kill-buffer buf)
+      (dsh-bridge-test--kill-prompt-buffer)
+      (dsh-bridge-test--kill-view-buffer))))
+
+(ert-deftest dsh-bridge-prompt-auto-name-follows-binding ()
+  "An automatically named prompt buffer is renamed for a new binding,
+while a user-chosen name is kept."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((dsh-bridge--sessions-cache
+	 '(((id . "s1") (title . "One") (live . t))
+	   ((id . "s2") (title . "Two") (live . t)))))
+    (let ((buf (get-buffer-create "*DSH-Prompt: One*")))
+      (with-current-buffer buf
+	(dsh-bridge-prompt-mode)
+	(setq-local dsh-bridge--prompt-session "s1")
+	(setq-local dsh-bridge--auto-name (buffer-name)))
+      (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
+	(with-current-buffer buf
+	  (dsh-bridge--prompt-bind-session "s2")))
+      (should (equal (buffer-name buf) "*DSH-Prompt: Two*"))
+      (with-current-buffer buf
+	(should (equal dsh-bridge--auto-name (buffer-name buf)))
+	(rename-buffer "my-prompt" t))
+      ;; A user-chosen name survives a rebind.
+      (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
+	(with-current-buffer buf
+	  (dsh-bridge--prompt-bind-session "s1")))
+      (should (equal (buffer-name buf) "my-prompt"))))
+  (dsh-bridge-test--kill-prompt-buffer))
+
+(ert-deftest dsh-bridge-prompt-auto-name-collision-stable-on-reopen ()
+  "Reopening an auto-named prompt buffer does not add another collision suffix."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((dummy (get-buffer-create "*DSH-Prompt: s2*"))
+	(canonical (get-buffer-create dsh-bridge-prompt-buffer-name)))
+    (unwind-protect
+	(progn
+	  (with-current-buffer canonical
+	    (dsh-bridge-prompt-mode)
+	    (insert "follow draft")
+	    (set-buffer-modified-p t))
+	  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		     #'ignore))
+	    (let ((second (dsh-bridge--prompt-buffer "s2")))
+	      (should (string-prefix-p "*DSH-Prompt: s2*<"
+				       (buffer-name second)))
+	      (should (eq (dsh-bridge--prompt-buffer "s2") second))
+	      (should (string-prefix-p "*DSH-Prompt: s2*<"
+				       (buffer-name second))))))
+      (when (buffer-live-p dummy) (kill-buffer dummy))
+      (dsh-bridge-test--kill-prompt-buffer))))
+
+(ert-deftest dsh-bridge-prompt-nil-binding-name-and-stash-survive ()
+  "The nil/follow-pin prompt buffer keeps its canonical name and its stash
+across pin changes."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((dsh-bridge--sessions-cache
+	 '(((id . "s1") (title . "New") (live . t) (cwd . "/w/s1"))))
+	(dsh-bridge-pinned-target nil))
+    (let ((buf (get-buffer-create dsh-bridge-prompt-buffer-name)))
+      (with-current-buffer buf
+	(dsh-bridge-prompt-mode)
+	(setq-local dsh-bridge--prompt-history-index 1)
+	(setq-local dsh-bridge--prompt-draft "hidden")
+	(insert "history")
+	(set-buffer-modified-p nil))
+      (dsh-bridge--set-pinned-target "s1")
+      (should (equal (buffer-name buf) dsh-bridge-prompt-buffer-name))
+      (with-current-buffer buf
+	(should (equal dsh-bridge--prompt-draft "hidden"))
+	(should (equal dsh-bridge--prompt-history-index 1))
+	(should (equal (buffer-string) "history")))))
+  (dsh-bridge-test--kill-prompt-buffer))
+
+(ert-deftest dsh-bridge-prompt-nil-rebind-reclaims-canonical ()
+  "An automatically named prompt buffer returns to the canonical name when
+rebound to nil, and stops carrying an automatic name."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((dsh-bridge--sessions-cache
+	 '(((id . "s1") (title . "One") (live . t)))))
+    (let ((buf (get-buffer-create "*DSH-Prompt: One*")))
+      (unwind-protect
+	  (progn
+	    (with-current-buffer buf
+	      (dsh-bridge-prompt-mode)
+	      (setq-local dsh-bridge--prompt-session "s1")
+	      (setq-local dsh-bridge--auto-name (buffer-name)))
+	    (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		       #'ignore))
+	      (with-current-buffer buf
+		(dsh-bridge--prompt-bind-session nil)))
+	    (should (equal (buffer-name buf)
+			   dsh-bridge-prompt-buffer-name))
+	    (with-current-buffer buf
+	      (should-not dsh-bridge--prompt-session)
+	      (should-not dsh-bridge--auto-name)))
+	(dsh-bridge-test--kill-prompt-buffer)))))
+
+(ert-deftest dsh-bridge-sessions-changed-refreshes-prompt-title-without-sessions-buffer ()
+  "A prompt buffer's displayed session label refreshes from a
+sessions-changed nudge with no sessions buffer open; its name stays stable."
+  (dsh-bridge-test--kill-prompt-buffer)
+  (let ((sessions (get-buffer dsh-bridge-sessions-buffer-name)))
+    (when (buffer-live-p sessions) (kill-buffer sessions)))
+  (let* ((dsh-bridge--sessions-cache '(((id . "s1") (title . "Old") (live . t))))
+	 (prompt (generate-new-buffer "*DSH-Prompt: Old*"))
+	 (dsh-bridge--session-status nil)
+	 (dsh-bridge--last-resolved-active nil)
+	 (dsh-bridge--sessions-changed-timer nil)
+	 (timers nil))
+    (with-current-buffer prompt
+      (dsh-bridge-prompt-mode)
+      (setq-local dsh-bridge--prompt-session "s1")
+      (setq-local dsh-bridge--auto-name (buffer-name)))
+    (cl-letf (((symbol-function 'run-at-time)
+	       (lambda (_secs _repeat fn &rest args)
+		 (push (cons fn args) timers)
+		 'fake-timer))
+	      ((symbol-function 'dsh-bridge--request)
+	       (lambda (_method _path _payload)
+		 (cons 200 (list (cons 'sessions
+				       '(((id . "s1") (title . "New")
+					  (live . t)))))))))
+      (dsh-bridge--notification-sessions-changed)
+      (should (= (length timers) 1))
+      (let ((timer (car timers)))
+	(apply (car timer) (cdr timer)))
+      (should (equal (dsh-bridge--session-label "s1") "New"))
+      (with-current-buffer prompt
+	(should (string-match-p " New" (dsh-bridge--prompt-header-line))))
+      (should (equal (buffer-name prompt) "*DSH-Prompt: Old*"))))
+  (dsh-bridge-test--kill-prompt-buffer))
 
 (provide 'dsh-bridge-tests)
 ;;; dsh-bridge-tests.el ends here

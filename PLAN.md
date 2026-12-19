@@ -168,11 +168,58 @@ the integration suite against each checkout (`make integration-test` with
 
 Last verified 2026-12-18: `0.2.3-alpha.4` and `0.3.0-rc.4` both green —
 integration Vitest 87/87 and the batch ERT 22/22 against each, `make build &&
-make test` (Vitest 509/509, ERT 725/725), and a host/client typecheck against
+make test` (Vitest 509/509, ERT 761/761), and a host/client typecheck against
 both trees' declarations. The packed-tarball profile install was not re-run in
 that pass (the `dsh-session-store` peer is now required and statically
 imported, so the acceptance walk's `dsh plugin add` on a clean profile is the
 check that still owes a run before publishing).
+
+## Multi-buffer DSH-View and DSH-Prompt buffers (implemented)
+
+DSH-View acquisition follows `dsh-bridge-view-buffer-policy`: an existing view
+of the target session is always reused.  `single` retargets the shared
+`*dsh-bridge-output*` buffer, `per-session` retains one session-named view per
+session, and `reuse-idle` (the default) reuses a parked view only — hidden on
+every frame, not following, not waiting, and showing a session with no pending
+question or approval — creating a session-named view when none is parked.
+Active or visible views are never retargeted.  A prefix argument on fetch
+prompts for a session (defaulting to the current session's title) and acquires
+a dedicated view for it: an existing target view is reused, a shared view is
+promoted, and a parked view is not reused.  In DSH-Sessions, `C-u f` acts on
+the row under point without another prompt.  Session-named buffers take their
+label when created or retargeted; under a non-`single` policy a reused view
+still carrying the shared default name is renamed to its session label, while
+a user-chosen name is kept.  Later title changes never rename an existing
+buffer (Message mode renames only on explicit identity changes, and ERC/rcirc
+rename when the target changes).  A `sessions-changed` nudge refreshes the
+roster when any view or prompt buffer is open, so their displayed session
+labels stay current even with no sessions buffer.
+
+DSH-Prompt keeps only unsent drafts precious; sent history is authoritative on
+the host.  Buffer selection is by explicit binding and draft state, never by
+name: a buffer already bound to the target is reused (restoring a stashed
+draft before resetting the walk), otherwise any unmodified buffer with no
+draft is reused, otherwise a new buffer is created and the existing draft is
+left in its session-named buffer.  A draft is `buffer-modified-p` or a
+non-empty stashed draft, regardless of the history index.  An explicitly
+bound prompt buffer is named from its session label when created or
+retargeted; a user-chosen name is kept.  The canonical `*dsh-bridge-prompt*`
+name belongs to the nil-binding (follow-pin) buffer, so a new explicit buffer
+does not need to vacate it.  Only the sending buffer is reset after a
+send; a target-less send binds the sender through the low-level bind only
+when the returned session has no other explicit prompt buffer.  Sending
+commands follow Message mode: `C-c C-c` sends and exits to the view, while
+`C-c C-s` sends and stays in the prompt buffer.  `C-c C-b` switches to
+another session's prompt buffer through the same selection path as opening
+a prompt, so unsent drafts are kept.  `dsh-bridge-prompt` accepts a prefix
+argument to choose a session for one call (current title as default).
+Pending-queue invalidation restores stashed drafts instead of leaving the
+hybrid (no index, hidden stash) state.
+
+The pre-existing two-unsent-texts case — an edited history entry while a
+draft is stashed behind it — remains out of scope: the visible edit is the
+active draft, and the older stash is not preserved across a destructive
+reset.
 
 ## Single-item detail inspector (implemented, optional)
 

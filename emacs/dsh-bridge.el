@@ -96,6 +96,21 @@ by the environment variable $DSH_HOME, falling back on ~/.dsh."
   (string-trim (or (dsh-bridge--normalized-string (getenv "DSH_HOME"))
 				   "~/.dsh")))
 
+(defun dsh-bridge--read-nonempty (prompt &optional initial)
+  "Read a non-empty string, prompting with PROMPT.
+This function continues prompting until a non-blank result is entered.
+INITIAL, if non-nil, is the initial input."
+  (let (str)
+    (while (string-empty-p
+	    (setq str (string-trim
+		       (read-string (concat prompt ": ") initial))))
+      (message "A non-empty input is required."))
+    str))
+
+(defun dsh-bridge--find-by-id (id alists)
+  "Return the first alist in ALISTS with `id' equal to ID."
+  (seq-find (lambda (s) (equal (alist-get 'id s) id)) alists))
+
 ;;; Customize options
 
 (defgroup dsh-bridge nil
@@ -347,6 +362,24 @@ To toggle the activity view, call \\[dsh-bridge-view-toggle-activity]."
   :type 'boolean
   :group 'dsh-bridge)
 
+(defcustom dsh-bridge-view-buffer-policy 'reuse-idle
+  "How DSH-View buffers are acquired for sessions.
+When commands such as `dsh-bridge-fetch' summon a DSH-View buffer, any
+existing DSH-View buffer showing the target session is automatically
+reused; if no such buffer exists, this option decides what to do.
+Possible values are:
+
+- `single': use a buffer named by `dsh-bridge-view-buffer-name'; create
+  one if it does not exist.
+- `per-session': create one DSH-View buffer per session.
+- `reuse-idle': reuse any DSH-View buffer that appears idle (i.e., not
+  being displayed in a window, following an active turn, or waiting for
+  a query or approval).  If none exists, make a new buffer."
+  :type '(choice (const :tag "Single shared view" single)
+		 (const :tag "One view per session" per-session)
+		 (const :tag "Reuse idle views" reuse-idle))
+  :group 'dsh-bridge)
+
 (defcustom dsh-bridge-turn-boundary-echo t
   "Whether turn boundaries are announced in the echo area.
 If non-nil, each \"turn-start\" and \"turn-complete\" event produces a
@@ -364,26 +397,26 @@ commits its next reply segment, or when the turn ends."
 
 (defcustom dsh-bridge-prompt-resend-confirm t
   "Whether to guard against duplicate prompting in the DSH-Prompt buffer.
-If non-nil, when `\\[dsh-bridge-send-and-exit]' is called with the
-prompt text exactly matching the text last sent to the DSH session, ask
-for confirmation first."
+If non-nil, when the user tries to send a prompt that exactly matches
+the last prompt sent to the same session, ask for confirmation first."
   :type 'boolean
   :group 'dsh-bridge)
 
 (defcustom dsh-bridge-send-while-running 'ask
-  "How `\\[dsh-bridge-send-and-exit]' sends to a session that is running.
-This choice applies only to the DSH-Prompt buffer.
+  "How prompt-sending commands send to a running DSH session.
+This option specifies what happens if the user tries to send a prompt
+while the session is currently running.  Possible values are:
 
-- `ask' prompts, offering to queue the prompt, steer the running turn,
-  or cancel the send.
-- `queue' sends the prompt as an ordinary follow-up turn to run after
-  the current one, without asking.
-- `steer' steers the running turn, without asking.  Steering is
-  best-effort: the host consumes it at the next step boundary when one
-  is open, and otherwise parks or discards it.
+- `ask': offer to queue the prompt, steer the turn, or cancel the send.
+- `queue': unconditionally send the prompt as an ordinary follow-up
+  turn, which will run after the current one.
+- `steer': unconditionally steer the running turn.
 
-A `\\[universal-argument]' prefix argument always steers, whatever this
-option says; if the session is idle, it is an ordinary send either way."
+Note that steering is best-effort: the host consumes it at the next step
+boundary when one is open, and otherwise parks or discards it.
+
+A prefix argument for `dsh-bridge-send' or `dsh-bridge-send-and-exit'
+always steers, regardless of the value of this option."
   :type '(choice (const :tag "Ask" ask)
 		 (const :tag "Queue" queue)
 		 (const :tag "Steer" steer))
@@ -691,6 +724,11 @@ answered with no sessions, or nil if the seeding was not done yet.")
 
 (defconst dsh-bridge-view-buffer-name "*dsh-bridge-output*"
   "Default buffer name for the DSH-View buffer.")
+
+(defvar-local dsh-bridge--auto-name nil
+  "Last automatic buffer name assigned to a session-named DSH buffer.
+If the value is non-nil, that implies the buffer name was automatically
+chosen from its session.")
 
 (defconst dsh-bridge-approval-buffer-name "*dsh-bridge-approval*"
   "Buffer name for the buffer showing DSH approval requests.")
@@ -1236,7 +1274,8 @@ Currently supported events are:
 - `queue-changed': update the cached pending-prompt counts, redraw the
   headers, and schedule a pending-history refetch for a prompt buffer at a
   draft.  A walking buffer's text is never touched.
-- `sessions-changed': update existing DSH-Sessions buffers."
+- `sessions-changed': refresh the roster and refill any DSH-Sessions
+  buffer and/or header labels."
   (when (seq-some (lambda (e) (equal (alist-get 'kind e) "sessions-changed"))
 		  events)
     (dsh-bridge--notification-sessions-changed))
@@ -1407,18 +1446,15 @@ the refetches an `end' frame implies."
       (message "dsh-bridge: session compacted")))))
 
 (defvar dsh-bridge--sessions-changed-timer nil
-  "Timer for debounced sessions-list refetch after a `sessions-changed' frame.")
+  "Pending timer for a coalesced sessions-list refetch, or nil.")
 
 (defun dsh-bridge--notification-sessions-changed ()
-  "Debounce a DSH-Sessions refetch after a sessions-changed frame.
-Refetch if list is live, preserving point by session id.  Coalesce a
-burst of frames (e.g., a rename) into one refresh."
-  (when (timerp dsh-bridge--sessions-changed-timer)
-    (cancel-timer dsh-bridge--sessions-changed-timer)
-    (setq dsh-bridge--sessions-changed-timer nil))
-  (when-let* ((sessions-buffer (dsh-bridge--sessions-buffer)))
+  "Coalesce a burst of sessions-changed frames into one roster refetch.
+This works by calling `dsh-bridge--refresh-sessions' on a timer.
+Frames that arrive while the timer is pending are handled together."
+  (unless dsh-bridge--sessions-changed-timer
     (setq dsh-bridge--sessions-changed-timer
-	  (run-at-time 0.5 nil #'dsh-bridge--refresh-sessions-buffer))))
+	  (run-at-time 0.5 nil #'dsh-bridge--refresh-sessions))))
 
 (defun dsh-bridge--notification-receive ()
   "Receive a pending DSH push notification."
@@ -1730,14 +1766,32 @@ checking STATUS for a failed request."
 	     (dsh-bridge--set-pinned-target nil))))
     (cons status sessions)))
 
+(defun dsh-bridge--refresh-sessions ()
+  "Fetch the sessions roster, if needed.
+This function is called, on a timer, after a sessions-changed frame
+arrives from the host.  If there exists a live DSH-Sessions buffer,
+DSH-View or DSH-Prompt buffer, fetch the roster again.  After a
+successful fetch, refill any existing DSH-Sessions buffer."
+  (setq dsh-bridge--sessions-changed-timer nil) ; reset refresh timer
+  (when (or (dsh-bridge--sessions-buffer)
+	    (seq-some (lambda (buffer)
+			(with-current-buffer buffer
+			  (or (derived-mode-p 'dsh-bridge-view-mode)
+			      (derived-mode-p 'dsh-bridge-prompt-mode))))
+		      (buffer-list)))
+    (let ((fetch (dsh-bridge--fetch-sessions)))
+      (when (eq (car fetch) 200)
+	(when-let* ((buffer (dsh-bridge--sessions-buffer)))
+	  (with-current-buffer buffer
+	    (dsh-bridge--sessions-fill (cdr fetch))))))))
+
 ;;; Session cache
 
 (defun dsh-bridge--session-for-id (id)
   "Return the session data for session ID, or nil.
 This is the `dsh-bridge--sessions-cache' entry with `id' matching ID.
 See `dsh-bridge--sessions-cache' for the session data format."
-  (seq-find (lambda (s) (equal (alist-get 'id s) id))
-	    dsh-bridge--sessions-cache))
+  (dsh-bridge--find-by-id id dsh-bridge--sessions-cache))
 
 (defun dsh-bridge--cache-last-active ()
   "Return the cached id of the most recently active live session, or nil.
@@ -1884,16 +1938,39 @@ raw cwd, or an empty string."
 	       (and (not (string-empty-p base)) base))))
       (or (alist-get 'cwd session) "")))
 
-(defun dsh-bridge--read-nonempty (prompt &optional initial)
-  "Read a non-empty string, prompting with PROMPT.
-This function continues prompting until a non-blank result is entered.
-INITIAL, if non-nil, is the initial input."
-  (let (str)
-    (while (string-empty-p
-	    (setq str (string-trim
-		       (read-string (concat prompt ": ") initial))))
-      (message "A non-empty input is required."))
-    str))
+;;; Buffer naming
+
+(defun dsh-bridge--session-buffer-base-name (kind session-id)
+  "Return a candidate name for a session-specific DSH buffer.
+KIND should be \"View\" or \"Prompt\", corresponding to a DSH-View or
+DSH-Prompt buffer respectively.  SESSION-ID is the target session id.
+The name is derived from KIND and the session's display label."
+  (let ((label (dsh-bridge--session-label session-id nil nil t)))
+    (if (dsh-bridge--normalized-string label)
+	(setq label (replace-regexp-in-string "[\n\r\t]" " " label))
+      (setq label "[Untitled Session]"))
+    (format "*DSH-%s: %s*" kind label)))
+
+(defun dsh-bridge--name-buffer-for-session (buffer session-id)
+  "Rename BUFFER automatically for DSH session SESSION-ID.
+The buffer should already be a DSH-View or DSH-Prompt buffer.
+Its name is changed to account for SESSION-ID's display label."
+  (with-current-buffer buffer
+    (when-let* ((kind (cond
+		       ((derived-mode-p 'dsh-bridge-view-mode)
+			"View")
+		       ((derived-mode-p 'dsh-bridge-prompt-mode)
+			"Prompt"))))
+      (let ((name (dsh-bridge--session-buffer-base-name kind session-id)))
+	(unless (equal name (buffer-name))
+	  (setq name (generate-new-buffer-name name))
+	  (rename-buffer name t))
+	(setq-local dsh-bridge--auto-name name)))))
+
+(defun dsh-bridge--buffer-auto-named-p ()
+  "Whether the current buffer still has its last automatic name."
+  (and dsh-bridge--auto-name
+       (equal (buffer-name) dsh-bridge--auto-name)))
 
 ;;; Session targeting
 
@@ -2172,28 +2249,36 @@ keep the roster's order."
 	  (push (cons title (list session)) groups))))
     (nreverse groups)))
 
-(defun dsh-bridge--read-session-id (prompt)
+(defun dsh-bridge--read-session-id (prompt &optional default-session-id)
   "Read a session id via completing-read, disambiguating duplicate titles.
-Each candidate is annotated with its workspace, age, and running state.
-A title shared by several sessions is offered once, with an indicator
-that it is non-unique; choosing it prompts again to disambiguate.
-Untitled sessions are not offered for completion."
+Any session title that is shared by multiple sessions is offered once
+during the initial completing-read, and choosing it prompts again to
+disambiguate.  Untitled sessions are not offered for completion.
+
+If DEFAULT-SESSION-ID is non-nil, offer that session's title as the
+default.  If the accepted default is not unique, that still goes through
+the disambiguation prompt."
   (let* ((sessions (cdr (dsh-bridge--fetch-sessions)))
-	 (groups (dsh-bridge--session-groups sessions))
+	 (groups (or (dsh-bridge--session-groups sessions)
+		     (user-error "dsh-bridge: no sessions available")))
 	 (table (dsh-bridge--completion-table
 		 groups
-		 (lambda (group)
-		   (cond ((null group) nil) ; ignore untitled sessions
-			 ((cdr group) (dsh-bridge--group-annotation group))
-			 (t (dsh-bridge--session-annotation (car group))))))))
-    (if (null groups)
-	(user-error "dsh-bridge: no sessions available")
-      (let* ((title (completing-read prompt table nil t))
-	     (group (cdr (assoc title groups))))
-	(cond
-	 ((null group) nil)
-	 ((null (cdr group)) (alist-get 'id (car group)))
-	 (t (dsh-bridge--read-ambiguous-session title group)))))))
+		 (lambda (g)
+		   (cond ((null g) nil) ; ignore untitled sessions
+			 ((cdr g) (dsh-bridge--group-annotation g))
+			 (t (dsh-bridge--session-annotation (car g)))))))
+	 (default-session (when default-session-id
+			    (dsh-bridge--find-by-id default-session-id
+						    sessions)))
+	 (default-title (when default-session
+			  (dsh-bridge--normalized-string
+			   (alist-get 'title default-session))))
+	 (title (completing-read prompt table nil t nil nil default-title))
+	 (group (cdr (assoc title groups))))
+    (cond
+     ((null group) nil)
+     ((null (cdr group)) (alist-get 'id (car group)))
+     (t (dsh-bridge--read-ambiguous-session title group)))))
 
 ;;; Workspace selection
 
@@ -2244,9 +2329,7 @@ for the new workspace."
 	 ;; focus, or the session at point in a DSH-Sessions buffer.
 	 (row (and session-id (dsh-bridge--session-for-id session-id)))
 	 (ref-id (and row (alist-get 'workspaceId row)))
-	 (default (and ref-id
-		       (seq-find (lambda (w) (equal (alist-get 'id w) ref-id))
-				 workspaces)))
+	 (default (and ref-id (dsh-bridge--find-by-id ref-id workspaces)))
 	 (def-id (alist-get 'id default))
 	 (label (or (alist-get 'title default)
 		    (alist-get 'path default)))
@@ -2285,9 +2368,7 @@ for the new workspace."
 
 ;; The prompt history functionality is tied to DSH-Prompt buffers, for
 ;; which the buffer-local variable `dsh-bridge--prompt-session' tracks
-;; the DSH session.  At present, there is one global DSH-Prompt buffer
-;; (`dsh-bridge-prompt-buffer-name'), but we try to ensure things work
-;; even if the user sets up multiple buffers (e.g., by renaming).
+;; the DSH session.
 
 (defvar dsh-bridge--prompt-history nil
   "Alist of (SESSION-ID . PROMPTS) for DSH prompt history.
@@ -2349,6 +2430,55 @@ prompt metadata is seeded."
       dsh-bridge-pinned-target
       (car-safe dsh-bridge--last-resolved-active)
       (dsh-bridge--cache-last-active)))
+
+(defun dsh-bridge--prompt-draft-p ()
+  "Whether the current DSH-Prompt buffer holds unsent text.
+Modified text counts, as does a non-empty stashed draft, regardless of
+the history index.  A pristine history view is not a draft."
+  (or (buffer-modified-p)
+      (and (stringp dsh-bridge--prompt-draft)
+	   (not (string-empty-p dsh-bridge--prompt-draft)))))
+
+(defun dsh-bridge--prompt-restore-draft ()
+  "Make a stashed draft visible and end the current history walk.
+A modified buffer's visible text is already the active draft and wins
+over any older stash.  Otherwise a non-nil stash (even an empty string)
+replaces the contents; the buffer ends up modified exactly when the
+restored text is non-empty."
+  (when (and (not (buffer-modified-p))
+	     dsh-bridge--prompt-draft)
+    (let ((text dsh-bridge--prompt-draft))
+      (let ((inhibit-read-only t))
+	(erase-buffer))
+      (insert text)
+      (goto-char (point-max))
+      (setq-local dsh-bridge--prompt-history-index nil)
+      (setq-local dsh-bridge--prompt-pending-snapshot nil)
+      (setq-local dsh-bridge--prompt-draft nil)
+      (set-buffer-modified-p (not (string-empty-p text))))))
+
+(defun dsh-bridge--prompt-buffer-bound-to (session-id)
+  "Return a live DSH-Prompt buffer explicitly bound to SESSION-ID.
+A nil SESSION-ID matches a buffer following the pinned target."
+  (seq-find (lambda (buffer)
+	      (with-current-buffer buffer
+		(and (derived-mode-p 'dsh-bridge-prompt-mode)
+		     (equal dsh-bridge--prompt-session session-id))))
+	    (buffer-list)))
+
+(defun dsh-bridge--get-prompt-buffer (session-id)
+  "Return an existing DSH-Prompt buffer that is usable for SESSION-ID.
+SESSION-ID is a session id, or nil if following the pinned target.
+
+If there exists a DSH-Prompt buffer matching SESSION-ID, return that.
+Otherwise, try other DSH-Prompt buffers, looking for one not holding an
+unsent draft.  If no qualifying DSH-Prompt buffer is found, return nil."
+  (or (dsh-bridge--prompt-buffer-bound-to session-id)
+      (seq-find (lambda (buffer)
+		  (with-current-buffer buffer
+		    (and (derived-mode-p 'dsh-bridge-prompt-mode)
+			 (not (dsh-bridge--prompt-draft-p)))))
+		(buffer-list))))
 
 (defun dsh-bridge--buffer-prompt-pending ()
   "Return the pending queue entries for the current prompt buffer, or nil.
@@ -2599,13 +2729,16 @@ addressed even when another prompt has identical text."
 
 (defun dsh-bridge--prompt-pending-invalidate-others (session-id)
   "Reset the walk position in other prompt buffers showing SESSION-ID.
-Their cached list has just changed; the text they display stays put, but
-the next `M-p' must refetch rather than trust a stale index."
+Their cached list has just changed.  Restore a stashed draft that an
+unmodified walk was hiding, then clear the walk and pending snapshot so
+the next M-p refetches instead of trusting a stale index.  An edited
+history entry keeps its visible text as the active draft."
   (dolist (buffer (buffer-list))
     (unless (eq buffer (current-buffer))
       (with-current-buffer buffer
 	(when (and (derived-mode-p 'dsh-bridge-prompt-mode)
 		   (equal session-id (dsh-bridge--prompt-history-id)))
+	  (dsh-bridge--prompt-restore-draft)
 	  (setq-local dsh-bridge--prompt-history-index nil)
 	  (setq-local dsh-bridge--prompt-pending-snapshot nil))))))
 
@@ -2707,23 +2840,28 @@ One small request on prompt open; a failure leaves the last known value."
       (dsh-bridge--queue-counts-store session-id
 				      (car counts) (cdr counts)))))
 
-(defun dsh-bridge--prompt-pending-buffer-for (session-id)
-  "Return a live DSH-Prompt buffer for SESSION-ID at a draft, or nil."
-  (seq-find (lambda (buffer)
-	      (with-current-buffer buffer
-		(and (derived-mode-p 'dsh-bridge-prompt-mode)
-		     (null dsh-bridge--prompt-history-index)
-		     (equal session-id (dsh-bridge--prompt-history-id)))))
-	    (buffer-list)))
+(defun dsh-bridge--prompt-pending-buffers-for (session-id)
+  "Return every live DSH-Prompt buffer at a draft for SESSION-ID."
+  (seq-filter (lambda (buffer)
+		(with-current-buffer buffer
+		  (and (derived-mode-p 'dsh-bridge-prompt-mode)
+		       (null dsh-bridge--prompt-history-index)
+		       (equal session-id (dsh-bridge--prompt-history-id)))))
+	      (buffer-list)))
 
 (defun dsh-bridge--prompt-pending-refresh (session-id)
   "Refetch SESSION-ID's history and pending caches without touching text."
   (setq dsh-bridge--prompt-pending-timers
 	(assoc-delete-all session-id dsh-bridge--prompt-pending-timers))
-  (when-let* ((buf (dsh-bridge--prompt-pending-buffer-for session-id)))
-    (with-current-buffer buf
-      (ignore-errors
-	(dsh-bridge--prompt-history-refresh session-id)))))
+  (when-let* ((buffers (dsh-bridge--prompt-pending-buffers-for session-id))
+	      (resolved (with-current-buffer (car buffers)
+			  (ignore-errors
+			    (dsh-bridge--prompt-history-refresh session-id)
+			    dsh-bridge--prompt-history-session))))
+    (dolist (buffer (cdr buffers))
+      (with-current-buffer buffer
+	(setq-local dsh-bridge--prompt-history-session resolved)))
+    (dsh-bridge--header-refresh)))
 
 (defun dsh-bridge--prompt-pending-schedule (session-id)
   "Schedule a debounced pending-cache refetch for SESSION-ID.
@@ -2735,16 +2873,20 @@ frozen."
       (cancel-timer (cdr cell))))
   (setq dsh-bridge--prompt-pending-timers
 	(assoc-delete-all session-id dsh-bridge--prompt-pending-timers))
-  (when (dsh-bridge--prompt-pending-buffer-for session-id)
+  (when (dsh-bridge--prompt-pending-buffers-for session-id)
     (push (cons session-id
 		(run-at-time 0.3 nil #'dsh-bridge--prompt-pending-refresh
 			     session-id))
 	  dsh-bridge--prompt-pending-timers)))
 
-(defun dsh-bridge--prompt-history-record-send (session-id text)
+(defun dsh-bridge--prompt-history-record-send (session-id text &optional sender)
   "Update prompt history cache with TEXT for SESSION-ID.
 Called from `dsh-bridge-send-text' after a prompt is successfully sent.
-This may be called from any buffer (not only DSH-Prompt)."
+This may be called from any buffer (not only DSH-Prompt).  SENDER, when
+non-nil, is the DSH-Prompt buffer that sent the text; only its walk and
+stash are reset.  Peer prompt buffers resolving to the same session keep
+their drafts, walks, and stashes, and a send from a non-prompt buffer
+resets none of them."
   (when session-id
     ;; Add to `dsh-bridge--prompt-history':
     (let ((entry (assoc session-id dsh-bridge--prompt-history)))
@@ -2754,14 +2896,11 @@ This may be called from any buffer (not only DSH-Prompt)."
     (setq dsh-bridge--last-sent
 	  (cons `(,session-id . (,text . ,(float-time)))
 		(assoc-delete-all session-id dsh-bridge--last-sent)))
-    ;; Invalidate history for any buffer tracking this session.  A buffer
-    ;; following the pin or the last-active prediction tracks it through the
-    ;; resolved history id even though its explicit binding is nil.
-    (dolist (buf (buffer-list))
-      (with-current-buffer buf
-	(when (and (derived-mode-p 'dsh-bridge-prompt-mode)
-		   (or (equal session-id dsh-bridge--prompt-session)
-		       (equal session-id (dsh-bridge--prompt-history-id))))
+    ;; Reset only the buffer that actually sent.  Peers resolving to the
+    ;; same session may hold their own drafts or history walks.
+    (when (buffer-live-p sender)
+      (with-current-buffer sender
+	(when (derived-mode-p 'dsh-bridge-prompt-mode)
 	  (setq-local dsh-bridge--prompt-history-index nil)
 	  (setq-local dsh-bridge--prompt-draft nil)
 	  (setq-local dsh-bridge--prompt-pending-snapshot nil))))))
@@ -2806,6 +2945,8 @@ running turn (the web UI's \"steer message\").	The host cannot report
 whether a steer reached a step boundary, so a steered send says only
 that steering was requested."
   (let* ((target (dsh-bridge--effective-session))
+	 (sender (and (derived-mode-p 'dsh-bridge-prompt-mode)
+		      (current-buffer)))
 	 (revisions dsh-bridge--status-revision)
 	 (payload `((text . ,text))))
     (when target
@@ -2855,7 +2996,8 @@ that steering was requested."
 	      ;; An attachment-only send is not a recallable
 	      ;; history entry.
 	      (unless (string-blank-p text)
-		(dsh-bridge--prompt-history-record-send sent-id text)))
+		(dsh-bridge--prompt-history-record-send
+		 sent-id text sender)))
 	    (when (functionp on-success)
 	      (funcall on-success sent-id)))))))))
 
@@ -3872,13 +4014,79 @@ A nil SESSION-ID matches view buffers not bound to a session."
 		(equal dsh-bridge--view-content-session session-id)))
 	    (dsh-bridge--view-buffers)))
 
-(defun dsh-bridge--view-buffer (session-id)
+(defun dsh-bridge--parked-view ()
+  "Return a parked DSH-View buffer, or nil.
+A parked view is hidden on every frame, not turn-following, not waiting
+for a reply, and showing a session with no pending question or approval."
+  (seq-find (lambda (buffer)
+	      (with-current-buffer buffer
+		(and dsh-bridge--view-content-session
+		     (not dsh-bridge--view-follow)
+		     (not dsh-bridge--view-waiting)
+		     (not (get-buffer-window buffer t))
+		     (not (assoc dsh-bridge--view-content-session
+				 dsh-bridge--pending-questions))
+		     (not (assoc dsh-bridge--view-content-session
+				 dsh-bridge--pending-approvals)))))
+	    (dsh-bridge--view-buffers)))
+
+(defun dsh-bridge--view-new (session-id)
+  "Create and return a DSH-View buffer for SESSION-ID.
+The buffer name is prepared using the display name of SESSION-ID, and
+the buffer is put in `dsh-bridge-view-mode' and initialized."
+  (let ((name (generate-new-buffer-name
+	       (dsh-bridge--session-buffer-base-name "View" session-id))))
+    (with-current-buffer (get-buffer-create name)
+      (unless (derived-mode-p 'dsh-bridge-view-mode)
+	(dsh-bridge-view-mode))
+      (setq-local dsh-bridge--view-content-session session-id)
+      (setq-local dsh-bridge--auto-name name)
+      (current-buffer))))
+
+(defun dsh-bridge--view-rename (buffer session-id)
+  "Rename BUFFER for SESSION-ID unless the user chose its name.
+A buffer that is automatically named or still carries
+`dsh-bridge-view-buffer-name' is renamed; a user-chosen name is kept."
+  (with-current-buffer buffer
+    (when (or (dsh-bridge--buffer-auto-named-p)
+	      (equal (buffer-name) dsh-bridge-view-buffer-name))
+      (dsh-bridge--name-buffer-for-session buffer session-id))))
+
+(defun dsh-bridge--view-buffer (session-id &optional dedicated)
   "Return a DSH-View buffer for SESSION-ID, creating one if necessary.
-Reuse a live DSH-View buffer already showing SESSION-ID, else create a
-buffer named by `dsh-bridge-view-buffer-name'.  The buffer is returned
-unfilled and undisplayed."
-  (or (dsh-bridge--session-view session-id)
-      (get-buffer-create dsh-bridge-view-buffer-name)))
+Reuse a live DSH-View buffer already showing SESSION-ID.  If DEDICATED
+is non-nil or `dsh-bridge-view-buffer-policy' is not `single', rename
+an automatically named or shared-name buffer based on the session's
+display name; a user-chosen name is kept.  If no reusable buffer is
+  available, create one.  The buffer is returned unfilled and undisplayed."
+  (let* ((policy (if dedicated 'per-session dsh-bridge-view-buffer-policy))
+	 (views (dsh-bridge--session-views session-id))
+	 (existing (or (seq-find
+			(lambda (buffer)
+			  (with-current-buffer buffer
+			    (not (equal (buffer-name)
+					dsh-bridge-view-buffer-name))))
+			views)
+		       (car views))))
+    (cond
+     (existing
+      (unless (eq policy 'single)
+	(dsh-bridge--view-rename existing session-id))
+      existing)
+     ((eq policy 'per-session)
+      (dsh-bridge--view-new session-id))
+     ((eq policy 'single)
+      (with-current-buffer (get-buffer-create dsh-bridge-view-buffer-name)
+	(setq-local dsh-bridge--auto-name nil)
+	(current-buffer)))
+     (t
+      ;; `reuse-idle' means never retarget an active or visible view;
+      ;; reuse a parked one when there is one.
+      (if-let* ((parked (dsh-bridge--parked-view)))
+	  (progn
+	    (dsh-bridge--view-rename parked session-id)
+	    parked)
+	(dsh-bridge--view-new session-id))))))
 
 (defun dsh-bridge--session-activity-shown-p (session-id)
   "Whether any live DSH-View buffer showing SESSION-ID renders activity.
@@ -3921,7 +4129,8 @@ filling it automatically and flipping to a newer turn if one starts."
     (setq header-line-format dsh-bridge--view-header-line-format)
     (dsh-bridge--view-ticker-ensure)))
 
-(defun dsh-bridge--view-open (session-alist revisions &optional same-window)
+(defun dsh-bridge--view-open (session-alist revisions
+					    &optional same-window dedicated)
   "Pop to a DSH-View buffer showing the session described by SESSION-ALIST.
 SESSION-ALIST is the body of a successful \"GET /dsh-bridge/turns\"
 response, and has a different format from the session alists stored in
@@ -3939,9 +4148,8 @@ response, and has a different format from the session alists stored in
 REVISIONS is the `dsh-bridge--status-revision' snapshot taken before the
 request that produced SESSION-ALIST.
 
-This function reuses a DSH-View buffer already showing the session, else
-one named by `dsh-bridge-view-buffer-name'.  If SAME-WINDOW is non-nil,
-try popping to the buffer in the same window.  Return the buffer."
+If SAME-WINDOW is non-nil, try popping to the buffer in the same window.
+Return the buffer."
   (let ((id (alist-get 'sessionId session-alist)))
     (unless id
       (error "dsh-bridge: /turns response has no sessionId"))
@@ -3952,7 +4160,7 @@ try popping to the buffer in the same window.  Return the buffer."
 	   (follow (or (dsh-bridge--view-turn-open-p (car-safe turns))
 		       running))
 	   (cwd (alist-get 'cwd session-alist))
-	   (buffer (dsh-bridge--view-buffer id)))
+	   (buffer (dsh-bridge--view-buffer id dedicated)))
       ;; Seed the status tracker when the field is present.
       ;; JSON `false' decodes to nil, so compare value against t.
       (when running-pair
@@ -5614,8 +5822,8 @@ also cancels, by aborting the command before anything is sent."
     (?s 'steer)
     (_ 'cancel)))
 
-(defun dsh-bridge--send-and-exit-choice (steer)
-  "Decide how `dsh-bridge-send-and-exit' deposits its prompt.
+(defun dsh-bridge--send-choice (steer)
+  "Decide how a prompt-sending command deposits its prompt.
 STEER is the command's raw prefix argument.  Return `send' for an
 ordinary follow-up turn, `queue' or `steer' for a running session, or
 `cancel' when the user declines to choose.  An idle session (or one
@@ -5630,37 +5838,34 @@ STEER."
      ((eq dsh-bridge-send-while-running 'steer) 'steer)
      (t (dsh-bridge--busy-send-choice)))))
 
-(defun dsh-bridge-send-and-exit (&optional steer)
-  "Send a DSH-Prompt buffer as a prompt, then bury it and switch away.
-This command must be called in a DSH-Prompt buffer.  It always sends the
-entire buffer contents.
+(defun dsh-bridge-send (&optional steer exit)
+  "Send the current DSH-Prompt buffer's prompt.
+This command must be called in a DSH-Prompt buffer.  By default, a
+successful send leaves the prompt buffer current with its text in place
+and marked unmodified.  If EXIT is non-nil, bury the prompt buffer and
+switch away instead (see `dsh-bridge-send-and-exit').
 
 Attachment tag lines (see `dsh-bridge-attach-file') are uploaded with
 the prompt and removed from the kept text on success, so an immediate
-resend does not re-upload them.	 A prompt with no text but at least one
+resend does not re-upload them.  A prompt with no text but at least one
 attachment is allowed.
 
 If `dsh-bridge-prompt-resend-confirm' is non-nil and the text exactly
 matches the session's last-sent text, confirm first.
 
-A send with no target at all (no buffer binding, no pinned target) is
-resolved by the host, which reports the session it chose; on success the
-buffer is bound to that session, so the next send from the same buffer
-cannot land in a different one.
+A send with no session target is resolved by the host, which reports the
+session it chose; on success, the sending buffer is bound to that
+session, unless there already another prompt buffer bound to it.
 
-A prompt for a session that is already running follows
-`dsh-bridge-send-while-running': ask (the default), queue the prompt
-without asking, or steer the running turn without asking.  With a
-prefix argument STEER, always steer.  An idle session is sent to
-normally, and the prefix argument is then silently ignored.
+A prompt for a session that is already running follows the behavior set
+in `dsh-bridge-send-while-running': ask (the default), queue the prompt
+without asking, or steer the running turn without asking; however, with
+a prefix argument STEER, always steer.
 
 The normal hook `dsh-bridge-prompt-send-hook' runs before the text and
 attachments are read, so it may edit the prompt or signal an error to
 abort the send.  On success, `dsh-bridge-prompt-sent-hook' runs before
-the prompt buffer is buried.
-
-After a successful send, pop to a DSH-View buffer following the session
-and bury the buffer (see `dsh-bridge--prompt-exit').
+the prompt buffer is buried when EXIT is non-nil.
 
 While the prompt history is showing a pending queue entry, this command
 refuses: sending would queue a second copy of a prompt that is already
@@ -5701,7 +5906,7 @@ draft."
       ;; which the prompt leaves.  The latter lets us recognize the
       ;; turn for this send, even if the turn committed (or finished)
       ;; while the synchronous POST was in progress.
-      (let ((choice (dsh-bridge--send-and-exit-choice steer))
+      (let ((choice (dsh-bridge--send-choice steer))
 	    (window (selected-window))
 	    (sent-at (floor (* 1000 (float-time)))))
 	(if (eq choice 'cancel)
@@ -5711,17 +5916,33 @@ draft."
 	 ;; This callback runs in the buffer that sent the text:
 	 (lambda (sent-id)
 	   ;; For a target-less send, use the host's report to bind
-	   ;; the buffer to the destination session.
-	   (when (and lazy-p sent-id)
-	     (dsh-bridge-set-prompt-session sent-id))
+	   ;; the buffer to the destination session.  If the session
+	   ;; already has an explicit prompt buffer, leave the sender
+	   ;; alone rather than creating a second explicit binding.
+	   (when (and lazy-p sent-id
+		      (not (dsh-bridge--prompt-buffer-bound-to sent-id)))
+	     (dsh-bridge--prompt-bind-session sent-id))
 	   ;; Judgment call: we drop attachment tags from the kept
 	   ;; text, so an immediate resend cannot re-upload them.
 	   (when attachments
 	     (dsh-bridge--remove-attachment-tags))
 	   (run-hooks 'dsh-bridge-prompt-sent-hook)
-	   (dsh-bridge--prompt-exit sent-id window sent-at))
+	   (if exit
+	       (dsh-bridge--prompt-exit sent-id window sent-at)
+	     (set-buffer-modified-p nil)))
 	 attachments
 	 (unless (eq choice 'send) choice)))))))
+
+(defun dsh-bridge-send-and-exit (&optional steer)
+  "Send the current DSH-Prompt buffer's prompt, then bury it and switch away.
+This is the same as \\[dsh-bridge-send], but with EXIT non-nil.
+
+After a successful send, this command buries the prompt buffer, leaving
+its text in place and marked unmodified, and pops to a DSH-View buffer
+following the session the host chose (see `dsh-bridge--prompt-exit').
+With a prefix argument STEER, always steer a running turn."
+  (interactive "P")
+  (dsh-bridge-send steer t))
 
 (defun dsh-bridge--after-prompt-view (session-id &optional sent-at)
   "Return a DSH-View buffer for SESSION-ID after a prompt.
@@ -5779,10 +6000,11 @@ non-nil, is the ms-epoch at which the prompt was sent."
       buf)))
 
 (defun dsh-bridge--prompt-exit (sent-session-id &optional window sent-at)
-  "Clean up after a successful `dsh-bridge-send-and-exit'.
-Called from `dsh-bridge-send-and-exit' after the prompt has been
-successfully sent to the DSH bridge, with SENT-SESSION-ID as the
-host-reported session id to which the prompt was delivered.
+  "Clean up after a successful send that exits.
+Called from `dsh-bridge-send' with EXIT non-nil after the prompt has
+been successfully sent to the DSH bridge, with SENT-SESSION-ID as the
+host-reported session id to which the prompt was delivered.  See
+`dsh-bridge-send-and-exit'.
 
 Bury the DSH-Prompt buffer, keeping its contents (the sent text also
 stays in the prompt history).  The text is marked unmodified, so the
@@ -5803,13 +6025,25 @@ invoked from.  SENT-AT, if non-nil, is the ms-epoch the prompt was sent;
        (dsh-bridge--after-prompt-view sent-session-id sent-at)
        window))))
 
-(defun dsh-bridge-fetch (&optional session-id same-window)
+(defun dsh-bridge-fetch (&optional session-id same-window dedicated)
   "Fetch the latest DSH turn and show it in a DSH-View buffer.
-The session is the effective session of the current buffer; with a
-prefix argument, fetch from a chosen session for this call only.
-If SAME-WINDOW is non-nil, prefer to show the buffer in the same window."
-  (interactive (list (when current-prefix-arg
-		       (dsh-bridge--read-session-id "Fetch from session: "))))
+SESSION-ID, if non-nil, names the session directly; otherwise the
+session the command targets is used (see `dsh-bridge--focus-session').
+With a prefix argument, read another session for this call only
+(defaulting to the current session's title) and use a dedicated
+session-named view, promoting an existing shared view instead of
+reusing a parked one.  Without a prefix, `dsh-bridge-view-buffer-policy'
+applies.
+
+If SAME-WINDOW is non-nil, prefer to show the buffer in the same window.
+DEDICATED asks for a dedicated session-named view."
+  (interactive
+   (let ((explicit current-prefix-arg))
+     (list (when explicit
+	     (dsh-bridge--read-session-id
+	      "Fetch from session: " (dsh-bridge--focus-session)))
+	   nil
+	   (and explicit t))))
   (let ((target (or session-id (dsh-bridge--focus-session)))
 	(revisions dsh-bridge--status-revision))
     (pcase-let ((`(,status ,body ,http-status)
@@ -5825,7 +6059,7 @@ If SAME-WINDOW is non-nil, prefer to show the buffer in the same window."
 	  ;; A nil target is resolved by the host: record it for display.
 	  (unless target
 	    (dsh-bridge--record-last-resolved alist))
-	  (dsh-bridge--view-open alist revisions same-window)))))))
+	  (dsh-bridge--view-open alist revisions same-window dedicated)))))))
 
 (defun dsh-bridge-view-toggle-activity ()
   "Toggle whether this DSH-View buffer shows turn activity.
@@ -6080,9 +6314,9 @@ a full re-render instead; the same point rule then applies."
 
 (defun dsh-bridge--display-received (entries)
   "Display the turn addressed by the newest entry of ENTRIES, oldest-first.
-Reuses a DSH-View buffer already showing the entry's session, else a
-buffer named by `dsh-bridge-view-buffer-name'.  Return the buffer, or
-nil if the turn could not be displayed for some reason."
+Reuses a DSH-View buffer already showing the entry's session, or
+acquires one under `dsh-bridge-view-buffer-policy'.  Return the buffer,
+or nil if the turn could not be displayed for some reason."
   (let* ((entry (car (last entries)))
 	 (session-id (alist-get 'sessionId entry))
 	 (turn-number (alist-get 'turn entry)))
@@ -6581,8 +6815,7 @@ Point's line and column survive, because the region keeps its line count.  A
 full `dsh-bridge--question-render' is the fallback when the block or its
 controls region cannot be located."
   (let* ((bounds (dsh-bridge--question-span 'dsh-bridge-question-controls qid))
-	 (question (seq-find (lambda (q) (equal (alist-get 'id q) qid))
-			     dsh-bridge--question-questions))
+	 (question (dsh-bridge--find-by-id qid dsh-bridge--question-questions))
 	 (block (dsh-bridge--question-block-bounds qid))
 	 ;; Re-apply the block's own id string, never QID as handed in: a block
 	 ;; is one run for `next-single-property-change', which compares with
@@ -6707,8 +6940,7 @@ custom text supersedes any marked option; for a multi-select it accompanies
 the marks (the harness's `matchesQuestions' wire rules)."
   (interactive (list (or (dsh-bridge--question-at-point)
 			 (user-error "dsh-bridge: no question at point"))))
-  (let* ((question (seq-find (lambda (q) (equal (alist-get 'id q) qid))
-			     dsh-bridge--question-questions))
+  (let* ((question (dsh-bridge--find-by-id qid dsh-bridge--question-questions))
 	 (current (cdr (assoc qid dsh-bridge--question-custom)))
 	 (text (read-string (format "Custom answer for \"%s\" (empty clears): "
 				    (or (and question (alist-get 'question question)) ""))
@@ -6761,8 +6993,8 @@ the marks (the harness's `matchesQuestions' wire rules)."
     (user-error "Not in a DSH-Question buffer"))
   (let* ((qid (dsh-bridge--question-at-point))
 	 (n (string-to-number (this-command-keys)))
-	 (question (and qid (seq-find (lambda (q) (equal (alist-get 'id q) qid))
-				      dsh-bridge--question-questions)))
+	 (question (when qid
+		     (dsh-bridge--find-by-id qid dsh-bridge--question-questions)))
 	 (opts (and question (alist-get 'options question)))
 	 (opt (and (>= n 1) (<= n (length opts)) (nth (1- n) opts))))
     (if opt
@@ -7269,12 +7501,11 @@ nil when unknown."
 (defun dsh-bridge--model-display-name (data provider model)
   "The catalog display name of PROVIDER/MODEL in DATA, or nil.
 Searches the `groups' list for the provider, then its models for the id."
-  (when-let* ((group (seq-find (lambda (g)
-				 (equal (alist-get 'id g) provider))
-			       (alist-get 'groups data))))
-    (let ((entry (seq-find (lambda (m) (equal (alist-get 'id m) model))
-			   (alist-get 'models group))))
-      (and entry (alist-get 'name entry)))))
+  (when-let* ((groups (alist-get 'groups data))
+	      (group (dsh-bridge--find-by-id provider groups))
+	      (models (alist-get 'models group))
+	      (entry (dsh-bridge--find-by-id model models)))
+    (alist-get 'name entry)))
 
 (defun dsh-bridge--prompt-model-label (session-id)
   "The prompt header's model segment for SESSION-ID, or nil when unknown.
@@ -7397,63 +7628,72 @@ Models are picked from the host's live catalog via `completing-read'."
 
 (defun dsh-bridge--prompt-buffer (session-id)
   "Prepare and return a DSH-Prompt buffer for SESSION-ID.
-SESSION-ID is a session id string, or nil for the last-active session.
+SESSION-ID is a session id string, or nil to follow the pinned target.
 
-A live buffer in `dsh-bridge-prompt-mode' bound to SESSION-ID is
-preferred; otherwise, use `dsh-bridge-prompt-buffer-name', creating the
-buffer if necessary.
+If there exists a live DSH-Prompt buffer bound to SESSION-ID, use that,
+preserving any unsent draft (a stashed draft behind a history walk is
+restored before the walk is reset).  Otherwise, try reusing an existing
+DSH-Prompt buffer without a draft.  If none exists, make a new buffer.
 
-If the buffer contains text but is marked unmodified, that content is
-assumed to be from a previously-sent prompt, and is erased silently.
-However, if the buffer is modified, keep it if it belongs to the same
-SESSION-ID; otherwise ask for confirmation between erasing."
-  (let* ((pred (lambda (b)
-		 (with-current-buffer b
-		   (and (eq major-mode 'dsh-bridge-prompt-mode)
-			(equal dsh-bridge--prompt-session session-id)))))
-	 (buffer (or (and session-id (seq-find pred (buffer-list)))
-		     (get-buffer-create dsh-bridge-prompt-buffer-name))))
-    (with-current-buffer buffer
-      (unless (eq major-mode 'dsh-bridge-prompt-mode)
-	(dsh-bridge-prompt-mode))
-      (when (and (not (= (buffer-size) 0))
-		 (or (not (buffer-modified-p))
-		     (not (equal dsh-bridge--prompt-session session-id))))
-	;; Unmodified text has already been processed (sent, or a
-	;; pristine history entry) and is erased silently.  Modified
-	;; text is an unsent draft: ask before discarding it.
-	(when (buffer-modified-p)
-	  (unless (save-window-excursion
-		    (display-buffer-same-window buffer nil)
-		    (y-or-n-p "Prompt buffer contains an unsent prompt.  \
-Discard it? "))
-	    (user-error "dsh-bridge: prompt buffer has an unsent prompt")))
-	(let ((inhibit-read-only t))
-	  (erase-buffer))
-	(setq-local dsh-bridge--prompt-history-index nil)
-	(setq-local dsh-bridge--prompt-draft nil)
-	(setq-local dsh-bridge--prompt-pending-snapshot nil)
-	(set-buffer-modified-p nil))
-      (dsh-bridge-set-prompt-session session-id))
-    buffer))
+The selected buffer is bound through `dsh-bridge--prompt-bind-session'.
+The buffer is returned but not displayed."
+  ;; Try to get an existing DSH-Prompt buffer.  Prefer one already
+  ;; bound to this session, otherwise any that's reusable.
+  (if-let* ((buffer (dsh-bridge--get-prompt-buffer session-id)))
+      (with-current-buffer buffer
+	(unless (derived-mode-p 'dsh-bridge-prompt-mode)
+	  (dsh-bridge-prompt-mode))
+	(dsh-bridge--prompt-restore-draft)
+	(unless (dsh-bridge--prompt-draft-p)
+	  ;; Erase the buffer and reset its unsent-draft state.
+	  (let ((inhibit-read-only t))
+	    (erase-buffer))
+	  (setq-local dsh-bridge--prompt-history-index nil)
+	  (setq-local dsh-bridge--prompt-draft nil)
+	  (setq-local dsh-bridge--prompt-pending-snapshot nil)
+	  (set-buffer-modified-p nil))
+	(dsh-bridge--prompt-bind-session session-id)
+	buffer)
+    ;; Otherwise, prepare a new prompt buffer.  Use a default name
+    ;; first; `dsh-bridge--prompt-bind-session' may rename it.
+    (let ((buffer (get-buffer-create
+		   (generate-new-buffer-name dsh-bridge-prompt-buffer-name))))
+      (with-current-buffer buffer
+	(unless (derived-mode-p 'dsh-bridge-prompt-mode)
+	  (dsh-bridge-prompt-mode))
+	;; An explicit-session buffer is automatically named; give the
+	;; placeholder its automatic status so the bind can rename it.
+	(when session-id
+	  (setq-local dsh-bridge--auto-name (buffer-name)))
+	(dsh-bridge--prompt-bind-session session-id))
+      buffer)))
 
-(defun dsh-bridge-prompt ()
+(defun dsh-bridge-prompt (&optional session-id)
   "Pop to a DSH-Prompt buffer to compose a prompt.
 The DSH session for the prompt is determined by how this command is
 invoked; for instance, typing r from a DSH-View buffer opens a prompt
 for that buffer's session, to continue the conversation.
 
-If the DSH-Prompt buffer already exists and contains an unsent prompt,
-retain it if it's for the intended session; if the prompt is for another
-session, ask for confirmation before erasing it to start a fresh prompt.
+With a prefix argument, read a session ID for this call only, defaulting
+to the current session's title.
+
+If a DSH-Prompt buffer for the intended session exists, reuse it and
+keep its unsent prompt.  If the current prompt buffer holds an unsent
+prompt for another session, leave that draft in place and open another
+prompt buffer; no confirmation is asked.
 
 \\<dsh-bridge-prompt-mode-map>\
 \\[dsh-bridge-send-and-exit] sends and buries the buffer;
+\\[dsh-bridge-send] sends and stays;
 \\[dsh-bridge-fetch] fetches the session's latest turn.
 
 See `dsh-bridge-prompt-mode' for more information."
-  (interactive)
-  (pop-to-buffer (dsh-bridge--prompt-buffer (dsh-bridge--focus-session))))
+  (interactive
+   (list (when current-prefix-arg
+	   (dsh-bridge--read-session-id
+	    "Open prompt for session: " (dsh-bridge--focus-session)))))
+  (pop-to-buffer (dsh-bridge--prompt-buffer
+		  (or session-id (dsh-bridge--focus-session)))))
 
 (defun dsh-bridge-reply ()
   "Reply to the session whose reply is shown in the current DSH-View buffer.
@@ -8007,20 +8247,22 @@ PARENT is `markdown-mode' if installed, or `text-mode' otherwise."
 This mode inherits from `markdown-mode' if that package is installed,
 and `text-mode' otherwise.
 
-Edit the prompt, then send it to DSH with `\\[dsh-bridge-send-and-exit]'.
-Commands are also available for fetching the reply view for the DSH
-session, attaching a file, selecting a model, etc.
+Edit the prompt, then send it to DSH with `\\[dsh-bridge-send-and-exit]'
+or send and stay with `\\[dsh-bridge-send]'.  Commands are also
+available for fetching the reply view for the DSH session, attaching a
+file, selecting a model, etc.
 \\{dsh-bridge-prompt-mode-map}"
      (dsh-bridge--prompt-mode-setup)))
 
 (defvar-keymap dsh-bridge-prompt-mode-map
   :doc "Keymap for `dsh-bridge-prompt-mode'."
   "C-c C-c" #'dsh-bridge-send-and-exit
+  "C-c C-s" #'dsh-bridge-send
   "C-c C-a" #'dsh-bridge-attach-file
+  "C-c C-b" #'dsh-bridge-set-prompt-session
   "C-c C-k" #'dsh-bridge-prompt-stop-or-erase
   "C-c C-f" #'dsh-bridge-fetch
   "C-c C-m" #'dsh-bridge-select-model
-  "C-c C-s" #'dsh-bridge-set-prompt-session
   "C-c C-l" #'dsh-bridge-list-sessions
   "C-c C-o" #'dsh-bridge-compact-session
   "C-c C-t" #'dsh-bridge-prompt-steer
@@ -8115,6 +8357,9 @@ Only a queued (not already steering) pending entry is steerable."
     ["Send" dsh-bridge-send-and-exit
      :enable (not (dsh-bridge--menu-prompt-pending))
      :help "Send the whole buffer to DSH and bury the prompt buffer"]
+    ["Send and Stay" dsh-bridge-send
+     :enable (not (dsh-bridge--menu-prompt-pending))
+     :help "Send the whole buffer to DSH and stay in the prompt buffer"]
     ["Erase Prompt" dsh-bridge-erase-prompt
      :enable (> (buffer-size) 0)
      :help "Clear the prompt buffer"]
@@ -8139,8 +8384,8 @@ Only a queued (not already steering) pending entry is steerable."
      :enable (dsh-bridge--effective-session)
      :help "Change the session's model and reasoning effort"]
     ,@dsh-bridge--plan-goal-menu
-    ["Set Prompt Session…" dsh-bridge-set-prompt-session
-     :help "Rebind this buffer to another DSH session"]
+    ["Switch Prompt Session…" dsh-bridge-set-prompt-session
+     :help "Switch to another DSH session's prompt buffer"]
     ["List Sessions" dsh-bridge-list-sessions
      :help "Browse DSH sessions"]
     "---"
@@ -8188,30 +8433,64 @@ Only a queued (not already steering) pending entry is steerable."
 
 ;;; Session targeting
 
-(defun dsh-bridge-set-prompt-session (session-id)
-  "Bind the current buffer, which must be a DSH-Prompt buffer, to SESSION-ID.
+(defun dsh-bridge--prompt-bind-session (session-id)
+  "Bind the current DSH-Prompt buffer to SESSION-ID.
 If SESSION-ID is nil, the buffer instead follows the pinned target.
-Updates the header and the session directory, and resets the
-prompt-history walk when the binding changes."
-  (interactive (list (dsh-bridge--read-session-id "Switch to Session: ")))
+An automatically named buffer is renamed for SESSION-ID, or back to the
+canonical name when SESSION-ID is nil; a user-chosen name is kept.
+Update the header, session directory, and metadata.  When the binding
+changes, restore a stashed draft before resetting the history walk.
+
+This low-level operation never switches buffers or selects another
+prompt buffer."
   (unless (derived-mode-p 'dsh-bridge-prompt-mode)
     (user-error "Not in a DSH-Prompt buffer"))
   (unless (equal session-id dsh-bridge--prompt-session)
-    ;; The history walk refers to the old session; reset it.
+    ;; The history walk refers to the old session; restore any hidden
+    ;; draft and reset the walk.
+    (dsh-bridge--prompt-restore-draft)
     (setq-local dsh-bridge--prompt-history-index nil)
     (setq-local dsh-bridge--prompt-draft nil)
     (setq-local dsh-bridge--prompt-history-session nil)
-    (setq-local dsh-bridge--prompt-pending-snapshot nil))
+    (setq-local dsh-bridge--prompt-pending-snapshot nil)
+    ;; An automatically named buffer follows the binding: session-derived
+    ;; when bound, canonical when following the pin.  A user-chosen name
+    ;; is never changed.
+    (cond
+     (session-id
+      (when (dsh-bridge--buffer-auto-named-p)
+	(let ((name (dsh-bridge--session-buffer-base-name "Prompt"
+							  session-id)))
+	  (rename-buffer name t) ; 2nd arg uniquifies the name
+	  (setq-local dsh-bridge--auto-name (buffer-name)))))
+     ((dsh-bridge--buffer-auto-named-p)
+      (rename-buffer dsh-bridge-prompt-buffer-name t)
+      (setq-local dsh-bridge--auto-name nil))
+     (t
+      ;; The buffer is either using the default name, or one assigned
+      ;; by the user: preserve it.
+      (setq-local dsh-bridge--auto-name nil))))
   (setq-local dsh-bridge--prompt-session session-id)
   (setq header-line-format dsh-bridge--prompt-header-line-format)
   (dsh-bridge--apply-session-directory session-id nil (current-buffer))
-  (dsh-bridge--refresh-prompt-metadata)
+  (dsh-bridge--refresh-prompt-metadata))
+
+(defun dsh-bridge-set-prompt-session (session-id)
+  "Switch to the prompt buffer for SESSION-ID.
+Reuse the target session's prompt buffer if one exists; otherwise reuse
+an empty prompt buffer or create a new buffer.  An unsent draft is never
+discarded.  SESSION-ID nil means following the pinned target."
+  (interactive (list (dsh-bridge--read-session-id "Switch to Session: ")))
+  (unless (derived-mode-p 'dsh-bridge-prompt-mode)
+    (user-error "Not in a DSH-Prompt buffer"))
+  (pop-to-buffer (dsh-bridge--prompt-buffer session-id))
   (when (called-interactively-p 'any)
     (message "Prompt buffer %s"
 	     (if (null session-id)
 		 "follows the pinned target"
 	       (format "bound to session \"%s\""
-		       (dsh-bridge--session-label session-id nil nil t))))))
+		       (dsh-bridge--session-label
+			session-id nil nil t))))))
 
 (defun dsh-bridge--set-pinned-target (session-id)
   "Make SESSION-ID the pinned target, and follow it in the displays.
@@ -8542,7 +8821,7 @@ Open, Pin, and Archive (Unarchive enables on its negation)."
      :help "Clear the pinned target (use last-active)"]
     ["View Latest Turn" dsh-bridge-peek-session
      :enable (dsh-bridge--menu-row)
-     :help "Fetch the session's latest turn without changing anything"]
+     :help "Fetch the session's latest turn (C-u: dedicated view)"]
     ["Show/Hide Archived" dsh-bridge-toggle-archived-sessions
      :style toggle
      :selected dsh-bridge--sessions-archived-p
@@ -8736,12 +9015,13 @@ later request actually acts on it."
 	(dsh-bridge-pin-target id)
       (message "No session at point."))))
 
-(defun dsh-bridge-peek-session ()
-  "In a DSH-Sesssions buffer, view the session under point in a DSH-View buffer."
-  (interactive)
+(defun dsh-bridge-peek-session (&optional dedicated)
+  "In a DSH-Sessions buffer, view the session under point in a DSH-View buffer.
+With a prefix argument, use a dedicated session-named view for the row."
+  (interactive "P")
   (let ((id (dsh-bridge--session-at-point)))
     (if id
-	(dsh-bridge-fetch id t)
+	(dsh-bridge-fetch id t dedicated)
       (message "No session at point."))))
 
 (defun dsh-bridge-toggle-archived-sessions ()
@@ -9880,9 +10160,9 @@ instead of trusting the cached one."
    ("RET" dsh-bridge-visit-session
     :description "visit session")
    ("r" dsh-bridge-prompt
-    :description "  open prompt buffer")
+    :description "  open prompt buffer (C-u: choose session)")
    ("f" dsh-bridge-fetch
-    :description "  fetch latest turn")]
+    :description "  fetch latest turn (C-u: choose session, dedicated view)")]
   ["Sessions"
    ("D" dsh-bridge-describe-session
     :description "describe session")
@@ -9951,7 +10231,7 @@ the state while a suspended `dsh-bridge' sits on `transient--stack'."
      :help "Pop to the DSH prompt buffer"]
     "---"
     ["Fetch Latest Turn" dsh-bridge-fetch
-     :help "Fetch the latest assistant turn into a DSH-View buffer"]
+     :help "Fetch the latest assistant turn into a DSH-View buffer (C-u: choose session, dedicated view)"]
     ["Describe Session" dsh-bridge-describe-session
      :help "Show a read-only report for a session"]
     ["Stop Running Session" dsh-bridge-stop-session

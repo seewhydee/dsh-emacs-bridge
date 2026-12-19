@@ -136,8 +136,8 @@ Here is a full list of commands are available from the transient menu:
 * `M-p`/`M-n` — cycle through other sessions, ordered by age.
 * `RET` — visit the session (e.g., open a prompt buffer and/or view
   buffer for it).
-* `r` — open a buffer to type in a prompt.
-* `f` — fetch and display the latest set of replies.
+* `r` — open a buffer to type in a prompt (with `C-u`, pick a session).
+* `f` — fetch and display the latest set of replies (with `C-u`, pick a session).
 * `D` — describe the session.
 * `t` — pin the current session as the target.
 * `u` — unpin the currently-pinned session.
@@ -212,6 +212,11 @@ older turns with `M-p` suspends following; cycling back to the newest
 turn with `M-n` resumes it automatically.  To customize this behavior,
 change `dsh-bridge-view-follow-at-newest`.
 
+By default, DSH-View buffers that are idle (i.e., not following an
+active turn, waiting for a response, or being displayed in a window)
+can be reused for viewing other sessions.  To change this, customize
+`dsh-bridge-view-buffer-policy`.
+
 If Markdown mode is installed, and `dsh-bridge-view-gfm` is non-nil,
 the replies are font-locked as GitHub-Flavored Markdown.
 
@@ -257,9 +262,12 @@ session.
 The following commands are available from the DSH-Prompt buffer:
 
 * `C-c C-c` — send the prompt, and pop to a DSH-View buffer to see the reply.
+* `C-c C-s` — send the prompt and stay in the prompt buffer (like
+  `C-c C-s` in Message mode).
 * `C-c C-a` — attach a file to the prompt (see below).
 * `C-c C-m` — set the model and reasoning effort.
-* `C-c C-s` — rebind the buffer to another session.
+* `C-c C-b` — open the prompt buffer for another session, keeping any
+  unsent draft in the current buffer.
 * `C-c C-k` — stop the session if it is running, or erase the prompt otherwise.
 * `C-c C-o` — compact the session's context history.
 * `C-c C-f` — open the DSH-View buffer for this session.
@@ -271,11 +279,11 @@ The following commands are available from the DSH-Prompt buffer:
 When Markdown mode is installed, this buffer derives from it, so most
 markdown editing commands are also available.
 
-If the session is running when you invoke `C-c C-c`, the command asks
-how exactly to send the prompt; you queue it to run after the current
-turn, steer the running turn, or cancel.  Customize
+If the session is running when you invoke `C-c C-c` or `C-c C-s`, the
+command asks how to send the prompt; you may queue it to run after the
+current turn, steer the running turn, or cancel.  Customize
 `dsh-bridge-send-while-running` to change this behavior.  To
-unconditionally steer, type `C-u C-c C-c`.
+unconditionally steer, type `C-u C-c C-c` or `C-u C-c C-s`.
 
 While walking the prompt history with `M-p`/`M-n`, you may edit
 earlier prompts.  This blocks further history navigation; to resume,
