@@ -4016,8 +4016,8 @@ A nil SESSION-ID matches view buffers not bound to a session."
 
 (defun dsh-bridge--parked-view ()
   "Return a parked DSH-View buffer, or nil.
-A parked view is hidden on every frame, not turn-following, not waiting
-for a reply, and showing a session with no pending question or approval."
+This is any DSH-View buffer that is not shown in any window, following a
+running turn, or waiting for a reply to a query/approval."
   (seq-find (lambda (buffer)
 	      (with-current-buffer buffer
 		(and dsh-bridge--view-content-session
@@ -4054,20 +4054,13 @@ A buffer that is automatically named or still carries
 
 (defun dsh-bridge--view-buffer (session-id &optional dedicated)
   "Return a DSH-View buffer for SESSION-ID, creating one if necessary.
-Reuse a live DSH-View buffer already showing SESSION-ID.  If DEDICATED
+If a live DSH-View buffer is showing SESSION-ID, reuse it.  If DEDICATED
 is non-nil or `dsh-bridge-view-buffer-policy' is not `single', rename
-an automatically named or shared-name buffer based on the session's
-display name; a user-chosen name is kept.  If no reusable buffer is
-  available, create one.  The buffer is returned unfilled and undisplayed."
-  (let* ((policy (if dedicated 'per-session dsh-bridge-view-buffer-policy))
-	 (views (dsh-bridge--session-views session-id))
-	 (existing (or (seq-find
-			(lambda (buffer)
-			  (with-current-buffer buffer
-			    (not (equal (buffer-name)
-					dsh-bridge-view-buffer-name))))
-			views)
-		       (car views))))
+the buffer based on the session's display name (unless the user has
+explicitly assigned it a name).  If no reusable buffer is available,
+create one.  The buffer is returned unfilled and undisplayed."
+  (let ((policy (if dedicated 'per-session dsh-bridge-view-buffer-policy))
+	(existing (dsh-bridge--session-view session-id)))
     (cond
      (existing
       (unless (eq policy 'single)
@@ -4098,7 +4091,7 @@ the toggle off has nothing to redraw for those frames."
 	    (dsh-bridge--session-views session-id)))
 
 (defun dsh-bridge--view-displayed-p (session-id)
-  "Whether a DSH-View buffer is displaying SESSION-ID in a visible window.
+  "Whether SESSION-ID is being shown in a visible DSH-View buffer.
 A hidden view does not count as \"the user is looking\"."
   (seq-some (lambda (buf) (get-buffer-window buf 'visible))
 	    (dsh-bridge--session-views session-id)))
