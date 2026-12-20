@@ -2159,10 +2159,11 @@ ANNOTATE is called with a candidate's VALUE and returns its annotation
 string, or nil when it has none."
   (lambda (string pred action)
     (if (eq action 'metadata)
-	`(metadata (annotation-function .
-					,(lambda (choice)
-					   (let ((c (assoc choice choices)))
-					     (and c (funcall annotate (cdr c)))))))
+	`(metadata
+	  (annotation-function
+	   . ,(lambda (choice)
+		(let ((c (assoc choice choices)))
+		  (and c (funcall annotate (cdr c)))))))
       (complete-with-action action choices string pred))))
 
 (defun dsh-bridge--group-annotation (sessions)
@@ -2330,7 +2331,6 @@ for the new workspace."
 	 (row (and session-id (dsh-bridge--session-for-id session-id)))
 	 (ref-id (and row (alist-get 'workspaceId row)))
 	 (default (and ref-id (dsh-bridge--find-by-id ref-id workspaces)))
-	 (def-id (alist-get 'id default))
 	 (label (or (alist-get 'title default)
 		    (alist-get 'path default)))
 	 (def-label (and label
@@ -2348,7 +2348,9 @@ for the new workspace."
     ;; submits empty input, map that to the default workspace ID.
     (cond
      ((string-empty-p trimmed)
-      (or def-id (user-error "A workspace name is required")))
+      (unless default
+	(user-error "A workspace name is required"))
+      ref-id)
      ;; If there's one exact match, return it.
      ((= (length matches) 1) (alist-get 'id (car matches)))
      ;; If there are multiple matches, disambiguate.
@@ -2533,9 +2535,9 @@ prompt is queued, and the attachment state."
               ", no text")))))
 
 (defun dsh-bridge--buffer-prompt-history ()
-  "Return the current buffer's walk: pending entries, then committed prompts.
-The pending prelude is first, so the next prompt to act on is reachable
-with the first `M-p'; the committed prompts keep their newest-first order."
+  "Return the current DSH-Prompt buffer's history data.
+This is a list containing pending (i.e., queued/steering) prompt
+strings, followed by committed prompt strings."
   (let ((session (dsh-bridge--prompt-history-id)))
     (append
      (mapcar (lambda (entry) (or (alist-get 'text entry) ""))
@@ -2543,32 +2545,34 @@ with the first `M-p'; the committed prompts keep their newest-first order."
      (and session (cdr-safe (assoc session dsh-bridge--prompt-history))))))
 
 (defun dsh-bridge--prompt-history-position ()
-  "Return the 1-indexed indicator string \" (k/n)\" for the prompt walk.
-The pending queue prelude comes first, in action order, followed by
-committed prompts newest first.  A pending entry appends its state, queued
-position, and attachment state.  This function uses the buffer-local walk
-and cached lists; no I/O."
+  "Return a history indicator string for a DSH-Prompt buffer.
+If the current DSH-Prompt buffer contains a historical prompt, this
+string has the form \" (k/n)\", 1-indexed, with 1 being the most recent
+entry in the history.  If the DSH-Prompt buffer contains an unsent
+prompt (i.e., one still being composed), return an empty string.
+
+This function uses local caches only, and does not contact the host."
   (let ((list (and dsh-bridge--prompt-history-index
 		   (dsh-bridge--buffer-prompt-history))))
-    (if list
-	(let* ((pending (dsh-bridge--buffer-prompt-pending))
-	       (entry (dsh-bridge--prompt-current-pending))
-	       (label (and entry (dsh-bridge--prompt-pending-label entry pending))))
-	  (concat (format " (%d/%d" (1+ dsh-bridge--prompt-history-index)
-			  (length list))
-		  (if label
-		      (concat " · " (propertize label 'face 'dsh-bridge-queue-face))
-		    "")
-		  ")"))
-      "")))
+    (if (null list)
+	""
+      (let* ((pending (dsh-bridge--buffer-prompt-pending))
+	     (entry (dsh-bridge--prompt-current-pending))
+	     (label (when entry
+		      (dsh-bridge--prompt-pending-label entry pending))))
+	(format " (%d/%d%s)"
+		(1+ dsh-bridge--prompt-history-index)
+		(length list)
+		(if label
+		    (concat " · "
+			    (propertize label 'face 'dsh-bridge-queue-face))
+		  ""))))))
 
 (defun dsh-bridge--prompt-history-refresh (&optional session-id)
   "Fetch the prompt history for this DSH-Prompt buffer.
 With SESSION-ID, fetch that session (the notification handler's exact
-session); otherwise use the effective session.  Update
-`dsh-bridge--prompt-history' and `dsh-bridge--prompt-pending', record the
-response's session id in `dsh-bridge--prompt-history-session', and return
-the committed prompt list."
+session); otherwise use the effective session.  After updating the
+prompt history, return the committed prompt list."
   (let* ((path (dsh-bridge--path "/prompts"
 				 (or session-id (dsh-bridge--effective-session))))
 	 (result (dsh-bridge--request "GET" path nil))
