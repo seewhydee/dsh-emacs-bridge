@@ -2253,6 +2253,9 @@ Any session title that is shared by multiple sessions is offered once
 during the initial completing-read, and choosing it prompts again to
 disambiguate.  Untitled sessions are not offered for completion.
 
+PROMPT should not include the final colon and space; it is passed to
+`format-prompt' together with the default title.
+
 If DEFAULT-SESSION-ID is non-nil, offer that session's title as the
 default.  If the accepted default is not unique, that still goes through
 the disambiguation prompt."
@@ -2271,7 +2274,8 @@ the disambiguation prompt."
 	 (default-title (when default-session
 			  (dsh-bridge--normalized-string
 			   (alist-get 'title default-session))))
-	 (title (completing-read prompt table nil t nil nil default-title))
+	 (title (completing-read (format-prompt prompt default-title)
+				 table nil t nil nil default-title))
 	 (group (cdr (assoc title groups))))
     (cond
      ((null group) nil)
@@ -5990,7 +5994,7 @@ DEDICATED asks for a dedicated session-named view."
    (let ((explicit current-prefix-arg))
      (list (when explicit
 	     (dsh-bridge--read-session-id
-	      "Fetch from session: " (dsh-bridge--focus-session)))
+	      "Fetch from session" (dsh-bridge--focus-session)))
 	   nil
 	   (and explicit t))))
   (let ((target (or session-id (dsh-bridge--focus-session)))
@@ -7636,7 +7640,7 @@ See `dsh-bridge-prompt-mode' for more information."
   (interactive
    (list (when current-prefix-arg
 	   (dsh-bridge--read-session-id
-	    "Open prompt for session: " (dsh-bridge--focus-session)))))
+	    "Open prompt for session" (dsh-bridge--focus-session)))))
   (pop-to-buffer (dsh-bridge--prompt-buffer
 		  (or session-id (dsh-bridge--focus-session)))))
 
@@ -8411,7 +8415,7 @@ prompt buffer."
 Reuse the target session's prompt buffer if one exists; otherwise reuse
 an empty prompt buffer or create a new buffer.  An unsent draft is never
 discarded.  SESSION-ID nil means an unbound prompt buffer."
-  (interactive (list (dsh-bridge--read-session-id "Switch to Session: ")))
+  (interactive (list (dsh-bridge--read-session-id "Switch to Session")))
   (unless (derived-mode-p 'dsh-bridge-prompt-mode)
     (user-error "Not in a DSH-Prompt buffer"))
   (pop-to-buffer (dsh-bridge--prompt-buffer session-id))
@@ -8445,7 +8449,7 @@ or refresh the roster."
 SESSION-ID must be a session id string.  If called interactively, prompt
 for a session and use its id.  A saved (cold) session is resumed
 automatically.  Use `dsh-bridge-unpin-target' to clear the pin."
-  (interactive (list (dsh-bridge--read-session-id "Pin session: ")))
+  (interactive (list (dsh-bridge--read-session-id "Pin session")))
   (cond
    ((null session-id)
     (user-error "Invalid DSH session"))
@@ -8890,7 +8894,7 @@ Visiting means, depending on the session state:
 If the target session is archived, inform the user and do nothing else;
 the user must manually unarchive the session first."
   (interactive
-   (list (dsh-bridge--session-for-command "Visit session: ")))
+   (list (dsh-bridge--session-for-command "Visit session")))
   (if (null session-id)
       (message "No session to visit.")
     (let ((session (dsh-bridge--session-for-id session-id)))
@@ -9563,7 +9567,7 @@ the current buffer's effective session.  With a prefix argument, choose
 the session explicitly: the DSH-Sessions row at point when there is one,
 else prompt for a session id."
   (interactive
-   (list (dsh-bridge--session-for-command "Describe session: ")))
+   (list (dsh-bridge--session-for-command "Describe session")))
   (let* ((result (let ((dsh-bridge-timeout dsh-bridge-describe-timeout))
 		   (dsh-bridge--request "GET" (dsh-bridge--path "/session" session-id) nil)))
 	 (status (car result))

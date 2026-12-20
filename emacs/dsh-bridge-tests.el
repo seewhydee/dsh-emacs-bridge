@@ -578,12 +578,12 @@ used, so a command works the same inside and outside the menu."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (should (equal (dsh-bridge--session-for-command "Visit session: ") "s1")))
+      (should (equal (dsh-bridge--session-for-command "Visit session") "s1")))
     (let ((dsh-bridge--focus (cons "s2" 'cycled)))
       (with-temp-buffer
         (dsh-bridge-prompt-mode)
         (setq-local dsh-bridge--prompt-session "s1")
-        (should (equal (dsh-bridge--session-for-command "Visit session: ")
+        (should (equal (dsh-bridge--session-for-command "Visit session")
                        "s2"))))))
 
 (ert-deftest dsh-bridge-session-for-command-prefix-row-wins ()
@@ -602,7 +602,7 @@ than the open menu's focus."
                  (lambda (&rest _) (ert-fail "must not prompt for a row")))
                 ((symbol-function 'dsh-bridge--focus-session)
                  (lambda (&rest _) (ert-fail "must not use the focus"))))
-        (should (equal (dsh-bridge--session-for-command "Visit session: ")
+        (should (equal (dsh-bridge--session-for-command "Visit session")
                        "s1"))))))
 
 (ert-deftest dsh-bridge-session-for-command-prefix-prompts ()
@@ -617,11 +617,11 @@ where the menu focus is deliberately ignored."
                (lambda (prompt) (setq asked prompt) "s3")))
       (with-temp-buffer
         (dsh-bridge-sessions-mode)
-        (should (equal (dsh-bridge--session-for-command "Visit session: ")
+        (should (equal (dsh-bridge--session-for-command "Visit session")
                        "s3")))
-      (should (equal asked "Visit session: "))
+      (should (equal asked "Visit session"))
       (with-temp-buffer
-        (should (equal (dsh-bridge--session-for-command "Visit session: ")
+        (should (equal (dsh-bridge--session-for-command "Visit session")
                        "s3"))))))
 
 (ert-deftest dsh-bridge-dispatcher-cycle-snapshot ()
@@ -1412,7 +1412,7 @@ Excluding them is why the dispatcher's create verb demands a title."
                (lambda (prompt table &rest _rest)
                  (setq table-seen table seen-prompt prompt)
                  "T")))
-      (should (equal (dsh-bridge--read-session-id "Pinned target: ") "s1")))
+      (should (equal (dsh-bridge--read-session-id "Pinned target") "s1")))
     ;; The two untitled rows do not become candidates.
     (should (equal (all-completions "" table-seen) '("T")))))
 
@@ -1421,7 +1421,7 @@ Excluding them is why the dispatcher's create verb demands a title."
 reader signals rather than offering a non-session sentinel."
   (cl-letf (((symbol-function 'dsh-bridge--fetch-sessions)
              (lambda () (cons 200 '(((id . "s2") (live . t) (cwd . "/b")))))))
-    (should-error (dsh-bridge--read-session-id "Pinned target: ")
+    (should-error (dsh-bridge--read-session-id "Pinned target")
                   :type 'user-error)))
 
 (ert-deftest dsh-bridge-read-session-id-offers-sessions-only ()
@@ -1433,24 +1433,27 @@ reader signals rather than offering a non-session sentinel."
               ((symbol-function 'completing-read)
                (lambda (_prompt table &rest _rest)
                  (setq table-seen table) "A")))
-      (should (equal (dsh-bridge--read-session-id "Session: ") "s1")))
+      (should (equal (dsh-bridge--read-session-id "Session") "s1")))
     (should (equal (all-completions "" table-seen) '("A")))))
 
 (ert-deftest dsh-bridge-read-session-id-default-title ()
-  "The current session's title is offered as the minibuffer default."
-  (let ((default-seen nil) (dsh-bridge-pinned-target nil))
+  "The current session's title is offered as the minibuffer default.
+The prompt displays it the way `format-prompt' requires."
+  (let ((default-seen nil) (prompt-seen nil) (dsh-bridge-pinned-target nil))
     (cl-letf (((symbol-function 'dsh-bridge--fetch-sessions)
                (lambda ()
                  (cons 200
                        '(((id . "s1") (title . "Current") (live . t) (cwd . "/a"))
                          ((id . "s2") (title . "Other") (live . t) (cwd . "/b"))))))
               ((symbol-function 'completing-read)
-               (lambda (_prompt _table _pred _req _initial _hist &optional def)
+               (lambda (prompt _table _pred _req _initial _hist &optional def)
+                 (setq prompt-seen prompt)
                  (setq default-seen def)
                  "Current")))
-      (should (equal (dsh-bridge--read-session-id "Session: " "s1")
+      (should (equal (dsh-bridge--read-session-id "Session" "s1")
                      "s1")))
-    (should (equal default-seen "Current"))))
+    (should (equal default-seen "Current"))
+    (should (equal prompt-seen (format-prompt "Session" "Current")))))
 
 (ert-deftest dsh-bridge-read-session-id-default-disambiguates ()
   "Accepting a shared default title still prompts to disambiguate."
@@ -1468,7 +1471,7 @@ reader signals rather than offering a non-session sentinel."
                  (unless default-seen
                    (setq default-seen (nth 4 rest)))
                  (pop answers))))
-      (should (equal (dsh-bridge--read-session-id "Session: " "s1")
+      (should (equal (dsh-bridge--read-session-id "Session" "s1")
                      "s1")))
     (should (equal default-seen "Same"))))
 
@@ -1488,7 +1491,7 @@ alone is the follow-up candidate."
                (lambda (prompt table &rest _rest)
                  (push (cons prompt table) tables)
                  (pop answers))))
-      (should (equal (dsh-bridge--read-session-id "Session: ") "s2")))
+      (should (equal (dsh-bridge--read-session-id "Session") "s2")))
     ;; Stage 2 ran second, so it is the most recent push.
     (let ((stage2 (car tables)) (stage1 (cadr tables)))
       ;; Stage 1 offers the shared title once, annotated with the degeneracy.
@@ -1518,7 +1521,7 @@ tails lengthen until they are pairwise distinct."
                (lambda (_prompt table &rest _rest)
                  (setq table-seen table)
                  (pop answers))))
-      (should (equal (dsh-bridge--read-session-id "Session: ")
+      (should (equal (dsh-bridge--read-session-id "Session")
                      "session-0abcdef")))
     (should (equal (all-completions "" table-seen) '("0abcdef" "1abcdef")))))
 
