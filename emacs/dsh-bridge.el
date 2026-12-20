@@ -8742,19 +8742,19 @@ Open, Pin, and Archive (Unarchive enables on its negation)."
   `("DSH Bridge"
     ["Visit Session" dsh-bridge-visit-session
      :enable (dsh-bridge--menu-row-usable-p)
-     :help "Answer the pending question, watch the running turn, or open the view/prompt"]
+     :help "Answer pending question, watch running turn, or open view/prompt"]
     ["Open Prompt" dsh-bridge-open-session
      :enable (dsh-bridge--menu-row-usable-p)
-     :help "Bind the prompt buffer to the session under point and open it"]
+     :help "Bind prompt buffer to the session under point and open it"]
     ["Pin Target" dsh-bridge-pin-target-at-point
      :enable (dsh-bridge--menu-row-usable-p)
      :help "Set the pinned target to the session under point"]
     ["Unpin Target" dsh-bridge-unpin-target
      :enable dsh-bridge-pinned-target
-     :help "Clear the pinned target (use last-active)"]
+     :help "Clear pinned target (use last-active)"]
     ["View Latest Turn" dsh-bridge-peek-session
      :enable (dsh-bridge--menu-row)
-     :help "Fetch the session's latest turn (C-u: dedicated view)"]
+     :help "Fetch session's latest turn"]
     ["Show/Hide Archived" dsh-bridge-toggle-archived-sessions
      :style toggle
      :selected dsh-bridge--sessions-archived-p
@@ -8767,10 +8767,10 @@ Open, Pin, and Archive (Unarchive enables on its negation)."
      :help "Stop the session under point if it is running"]
     ["Compact Context" dsh-bridge-compact-session
      :enable (dsh-bridge--menu-target-idle-p)
-     :help "Ask the host to compact the session under point's context history"]
+     :help "Compact the context history for the session under point"]
     ["Archive Session" dsh-bridge-archive-session
      :enable (dsh-bridge--menu-row-usable-p)
-     :help "Archive the session under point (reversible with Unarchive)"]
+     :help "Archive the session under point"]
     ["Unarchive Session" dsh-bridge-unarchive-session
      :enable (and (dsh-bridge--menu-row)
 		  (not (dsh-bridge--menu-row-usable-p)))
@@ -10093,9 +10093,9 @@ instead of trusting the cached one."
    ("RET" dsh-bridge-visit-session
     :description "visit session")
    ("r" dsh-bridge-prompt
-    :description "  open prompt buffer (C-u: choose session)")
+    :description "  open prompt buffer")
    ("f" dsh-bridge-fetch
-    :description "  fetch latest turn (C-u: choose session, dedicated view)")]
+    :description "  fetch latest turn")]
   ["Sessions"
    ("D" dsh-bridge-describe-session
     :description "describe session")
