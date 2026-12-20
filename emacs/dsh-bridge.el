@@ -2395,9 +2395,12 @@ entries, `position'.")
 TEXT is the sent prompt; TS is the float-time it was sent.  This
 variable is updated by `dsh-bridge--prompt-history-record-send'.")
 
-;; A history walk is created only after the buffer has adopted that
-;; session, and it ends whenever the walk returns to the draft, the
-;; buffer is retargeted, or the walk's text is sent.
+;; The buffer-local variable `dsh-bridge--prompt-walk' is initialized
+;; only after the buffer has adopted a session.  Watch out: there may
+;; be multiple DSH-Prompt buffers, each with its own stashed draft,
+;; bound to the same session!  When the history walk ends, we reset to
+;; nil; this happenss if the walk returns to the draft, or the user
+;; sent a historical prompt, or the buffer is retargeted.
 
 (defvar-local dsh-bridge--prompt-walk nil
   "Prompt history-walking data for the current DSH-Prompt buffer.
@@ -2540,10 +2543,9 @@ session); otherwise use the effective session.  Update the caches and
 return (SESSION-ID . PROMPTS), where SESSION-ID is the host-resolved
 session and PROMPTS is its committed prompt list.  This does not change
 the buffer's binding."
-  (let* ((path (dsh-bridge--path "/prompts"
-				 (or session-id (dsh-bridge--effective-session))))
-	 (result (dsh-bridge--request "GET" path nil))
-	 (alist (cdr result))
+  (let* ((target (or session-id (dsh-bridge--effective-session)))
+	 (path (dsh-bridge--path "/prompts" target))
+	 (alist (cdr (dsh-bridge--request "GET" path nil)))
 	 (resolved (and alist (alist-get 'sessionId alist))))
     (unless resolved
       (error "dsh-bridge: failed to fetch prompt history"))
@@ -2579,12 +2581,11 @@ active history walk, signal an error."
   (goto-char (point-max)))
 
 (defun dsh-bridge-prompt-previous-history ()
-  "Move backward through the DSH prompt history.
-Replace the prompt in the current buffer with the previous prompt for
-the current DSH session.  If the buffer has existing non-history
-contents, stash them so that `dsh-bridge-prompt-next-history' can
-restore them.  An unbound buffer adopts the host-resolved session before
-the walk starts."
+  "Move backward through the DSH-Prompt history.
+Replace the prompt in the buffer with the previous one for this session.
+If the buffer contains a draft prompt (not history), stash it so that
+`dsh-bridge-prompt-next-history' can restore later.  If the DSH-Prompt
+buffer is not yet bound to a session, bind it before the walk starts."
   (interactive)
   (unless (derived-mode-p 'dsh-bridge-prompt-mode)
     (user-error "Not in a DSH-Prompt buffer"))
