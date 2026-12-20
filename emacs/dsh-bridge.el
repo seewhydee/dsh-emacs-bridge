@@ -681,7 +681,7 @@ commands try to target the last-active session instead.
 Set with the command `\\[dsh-bridge-pin-target]'.")
 
 (defvar-local dsh-bridge--prompt-session nil
-  "Session ID for the DSH-Prompt buffer, or nil (pinned target).")
+  "Session id of the DSH-Prompt buffer, or nil if unbound.")
 
 (defvar dsh-bridge--last-resolved-active nil
   "Cons (ID . LABEL) of the session the host last resolved for us, or nil.
@@ -1978,15 +1978,12 @@ Its name is changed to account for SESSION-ID's display label."
   "The session id BUFFER acts on, or nil for last-active.
 If BUFFER is nil, it defaults to the current buffer.
 
-For a DSH-Prompt, DSH-View, or DSH-Describe buffer, this is the session
-it is currently bound to (nil if set to following the pinned target).
-For a DSH-Inspector buffer (the optional inspector), this is the item's
-session.  For a DSH-Sessions buffer, this is the session at point, if
-any.  If there is no such binding, fall back on
-`dsh-bridge-pinned-target'; otherwise return nil.
+For a DSH-View, DSH-Describe buffer, or DSH-Inspector, this is the bound
+session from which the buffer was derived.  For a DSH-Prompt buffer,
+this is the bound session, falling back on the pinned target if unbound.
+For a DSH-Sessions buffer, this is the session at point, if any.
 
 If NODEFAULT is non-nil, skip the pinned-target fallback.
-
 If REQUIRE is non-nil, signal a `user-error' instead of returning nil.
 
 This function serves as the resolution path for helpers and internal
@@ -2375,7 +2372,7 @@ for the new workspace."
 (defvar dsh-bridge--prompt-history nil
   "Alist of (SESSION-ID . PROMPTS) for DSH prompt history.
 PROMPTS is a list of prompt strings, newest first.  This is a local
-cache for the authoritative DSH-side history; each entry is updated when
+cache of the authoritative DSH-side history.  Each entry is updated when
 `dsh-bridge--prompt-history-refresh' is called for that session.")
 
 (defvar dsh-bridge--prompt-pending nil
@@ -2387,81 +2384,68 @@ in FIFO order (the next to run first).  Each entry is a JSON alist with
 entries, `position'.")
 
 (defvar dsh-bridge--prompt-pending-timers nil
-  "Alist of (SESSION-ID . TIMER) for deferred pending-history refetches.
-A `queue-changed' frame schedules one per session so a prompt buffer at
-a draft picks up the new pending list without blocking the SSE filter.")
+  "Alist of (SESSION-ID . TIMER) for deferred pending-prompt refetches.")
 
 (defvar dsh-bridge--last-sent nil
-  "Alist of (SESSION-ID . (TEXT . TS)) for the most recent prompt send.
+  "Alist of (SESSION-ID . (TEXT . TS)) for the most recent prompt sent.
 TEXT is the sent prompt; TS is the float-time it was sent.  This
-variable is updated by `dsh-bridge--prompt-history-record-send', and
-used by the prompt header and the resend guard.	 A composer draft push
-is not recorded, so the guard never mistakes one for a resend.")
+variable is updated by `dsh-bridge--prompt-history-record-send'.")
 
-;; Prompt history is tracked with four buffer-local variables.
-;; Whenever `dsh-bridge--prompt-session' is reset, they must be reset.
+;; A history walk is created only after the buffer has adopted that
+;; session, and it ends whenever the walk returns to the draft, the
+;; buffer is retargeted, or the walk's text is sent.
 
-(defvar-local dsh-bridge--prompt-history-index nil
-  "Index into the current buffer's prompt walk.
-The pending prelude is in action order; committed prompts are newest first.
-A nil value means the buffer holds a draft (i.e., not history).")
+(defvar-local dsh-bridge--prompt-walk nil
+  "Prompt history-walking data for the current DSH-Prompt buffer.
+This is nil if the buffer holds a draft, rather than showing history.
+Otherwise, it is a plist with keys `:session' (the resolved session ID),
+`:index' (the 0-indexed position in the walk), `:pending' (the pending
+prompt entries), and `:draft' (the draft stashed when the walk began).")
 
-(defvar-local dsh-bridge--prompt-draft nil
-  "Unsent buffer content saved when browsing prompt history, or nil.")
-
-(defvar-local dsh-bridge--prompt-history-session nil
-  "The host-resolved session id of the current prompt history walk.
-Set by `dsh-bridge--prompt-history-refresh' from the response's
-`sessionId'.  It differs from `dsh-bridge--prompt-session' when the buffer
-follows the pinned target or the host resolves last-active; the history
-cache and the pending prelude are keyed by it.")
-
-(defvar-local dsh-bridge--prompt-pending-snapshot nil
-  "Pending entries captured for this buffer's current history walk.
-A walk uses this private snapshot rather than the session-wide cache, so
-a refresh in another prompt buffer cannot change which message id the
-shown text represents.  This value is consulted only while walking.")
-
-(defun dsh-bridge--prompt-history-id ()
-  "Return the session id the current buffer's prompt history is keyed by.
-Prefer the host-resolved id from the last fetch, then the buffer's explicit
-binding, the pinned target, and the last-active prediction used when the
-prompt metadata is seeded."
-  (or dsh-bridge--prompt-history-session
-      dsh-bridge--prompt-session
-      dsh-bridge-pinned-target
-      (car-safe dsh-bridge--last-resolved-active)
-      (dsh-bridge--cache-last-active)))
+(defun dsh-bridge--prompt-display-target ()
+  "Return (SESSION . KIND) naming the current DSH-Prompt buffer's target.
+KIND is `bound', `pin', or `predicted'; nil means no session can be named.
+This is advisory, and used for the purposes of redisplay."
+  (cond
+   (dsh-bridge--prompt-session
+    (cons dsh-bridge--prompt-session 'bound))
+   (dsh-bridge-pinned-target
+    (cons dsh-bridge-pinned-target 'pin))
+   ((car-safe dsh-bridge--last-resolved-active)
+    (cons (car dsh-bridge--last-resolved-active) 'predicted))
+   ((let ((id (dsh-bridge--cache-last-active)))
+      (and id (cons id 'predicted))))))
 
 (defun dsh-bridge--prompt-draft-p ()
   "Whether the current DSH-Prompt buffer holds unsent text.
-Modified text counts, as does a non-empty stashed draft, regardless of
-the history index.  A pristine history view is not a draft."
+Modified text counts, as does a non-empty draft that was stashed while
+walking the prompt history."
   (or (buffer-modified-p)
-      (and (stringp dsh-bridge--prompt-draft)
-	   (not (string-empty-p dsh-bridge--prompt-draft)))))
+      (dsh-bridge--normalized-string
+       (plist-get dsh-bridge--prompt-walk :draft))))
 
 (defun dsh-bridge--prompt-restore-draft ()
-  "Make a stashed draft visible and end the current history walk.
-A modified buffer's visible text is already the active draft and wins
-over any older stash.  Otherwise a non-nil stash (even an empty string)
-replaces the contents; the buffer ends up modified exactly when the
-restored text is non-empty."
-  (when (and (not (buffer-modified-p))
-	     dsh-bridge--prompt-draft)
-    (let ((text dsh-bridge--prompt-draft))
+  "End the current DSH-Prompt history walk.
+If the DSH-Prompt buffer is not showing history, do nothing.  If the
+buffer contains a historical prompt that the user has modified, end the
+walk without altering the buffer contents.  Otherwise, restore any draft
+that was stashed when beginning the walk."
+  (when dsh-bridge--prompt-walk
+    (unless (buffer-modified-p)
       (let ((inhibit-read-only t))
-	(erase-buffer))
-      (insert text)
-      (goto-char (point-max))
-      (setq-local dsh-bridge--prompt-history-index nil)
-      (setq-local dsh-bridge--prompt-pending-snapshot nil)
-      (setq-local dsh-bridge--prompt-draft nil)
-      (set-buffer-modified-p (not (string-empty-p text))))))
+	(erase-buffer)
+	(let ((text (dsh-bridge--normalized-string
+		     (plist-get dsh-bridge--prompt-walk :draft))))
+	  (if (null text)
+	      (set-buffer-modified-p nil)
+	    (insert text)
+	    (goto-char (point-max))
+	    (set-buffer-modified-p t)))))
+    (setq-local dsh-bridge--prompt-walk nil)))
 
 (defun dsh-bridge--prompt-buffer-bound-to (session-id)
   "Return a live DSH-Prompt buffer explicitly bound to SESSION-ID.
-A nil SESSION-ID matches a buffer following the pinned target."
+A nil SESSION-ID matches an unbound DSH-Prompt buffer."
   (seq-find (lambda (buffer)
 	      (with-current-buffer buffer
 		(and (derived-mode-p 'dsh-bridge-prompt-mode)
@@ -2470,7 +2454,7 @@ A nil SESSION-ID matches a buffer following the pinned target."
 
 (defun dsh-bridge--get-prompt-buffer (session-id)
   "Return an existing DSH-Prompt buffer that is usable for SESSION-ID.
-SESSION-ID is a session id, or nil if following the pinned target.
+SESSION-ID is a session id, or nil for an unbound prompt buffer.
 
 If there exists a DSH-Prompt buffer matching SESSION-ID, return that.
 Otherwise, try other DSH-Prompt buffers, looking for one not holding an
@@ -2482,67 +2466,50 @@ unsent draft.  If no qualifying DSH-Prompt buffer is found, return nil."
 			 (not (dsh-bridge--prompt-draft-p)))))
 		(buffer-list))))
 
-(defun dsh-bridge--buffer-prompt-pending ()
-  "Return the pending queue entries for the current prompt buffer, or nil.
-A walk uses its private snapshot; a draft uses the session-wide cache."
-  (if dsh-bridge--prompt-history-index
-      dsh-bridge--prompt-pending-snapshot
-    (let ((session (dsh-bridge--prompt-history-id)))
-      (and session (cdr-safe (assoc session dsh-bridge--prompt-pending))))))
-
 (defun dsh-bridge--prompt-pending-count (pending placement)
   "Count PENDING entries whose placement is PLACEMENT."
   (seq-count (lambda (entry) (equal (alist-get 'placement entry) placement))
              pending))
 
 (defun dsh-bridge--prompt-current-pending ()
-  "Return the pending queue entry at the current history position, or nil.
-Entries in the pending prelude come before the committed prompts; an
-index past the prelude names a committed prompt."
-  (let ((index dsh-bridge--prompt-history-index)
-        (pending (dsh-bridge--buffer-prompt-pending)))
+  "Return a pending queue entry for the DSH-Prompt history walk, if any.
+If the walk is showing a committed prompt or a draft, return nil."
+  ;; INDEX is 0-indexed, for the whole (pending + committed) history.
+  (let* ((index (plist-get dsh-bridge--prompt-walk :index))
+	 (pending (plist-get dsh-bridge--prompt-walk :pending)))
     (and (integerp index)
          (>= index 0)
          (< index (length pending))
          (nth index pending))))
 
-(defun dsh-bridge--prompt-pending-label (entry pending)
-  "Return the short header label for pending queue ENTRY in PENDING.
-PENDING is the session's pending list, used for the queued FIFO total.
-The label names the placement, the queued position when more than one
-prompt is queued, and the attachment state."
-  (let* ((placement (alist-get 'placement entry))
-         (text (alist-get 'text entry))
-         (attachments (alist-get 'attachments entry))
-         (count (if (listp attachments) (length attachments) 0))
-         (queued (dsh-bridge--prompt-pending-count pending "queued"))
-         (position (alist-get 'position entry))
-         (name (if (equal placement "steering") "steering" "queued"))
-         (empty (or (null text) (string-empty-p text))))
-    (concat name
-            (if (and (equal placement "queued")
-                     (integerp position)
-                     (> queued 1)
-                     (> position 0))
-                (format " %d/%d" position queued)
-              "")
-            (cond
-             ((> count 0)
-              (if empty
-                  ", attachments only"
-                (format ", %d attachment%s" count (if (= count 1) "" "s"))))
-             (empty
-              ", no text")))))
+(defun dsh-bridge--prompt-pending-label ()
+  "Return the pending entry label for the DSH-Prompt header-line."
+  (when-let* ((pending (plist-get dsh-bridge--prompt-walk :pending))
+	      (entry (dsh-bridge--prompt-current-pending)))
+    (let* ((placement (alist-get 'placement entry))
+           (queued (dsh-bridge--prompt-pending-count pending "queued"))
+           (position (alist-get 'position entry))
+           (name (if (equal placement "steering") "steering" "queued")))
+      (propertize
+       (concat name
+               (if (and (equal placement "queued")
+			(integerp position)
+			(> queued 1)
+			(> position 0))
+                   (format " %d/%d" position queued)
+		 ""))
+       'face 'dsh-bridge-queue-face))))
 
 (defun dsh-bridge--buffer-prompt-history ()
-  "Return the current DSH-Prompt buffer's history data.
+  "Return the current DSH-Prompt buffer's walk data.
 This is a list containing pending (i.e., queued/steering) prompt
-strings, followed by committed prompt strings."
-  (let ((session (dsh-bridge--prompt-history-id)))
+strings, followed by committed prompt strings; or nil if not walking."
+  (when dsh-bridge--prompt-walk
     (append
      (mapcar (lambda (entry) (or (alist-get 'text entry) ""))
-	     (dsh-bridge--buffer-prompt-pending))
-     (and session (cdr-safe (assoc session dsh-bridge--prompt-history))))))
+	     (plist-get dsh-bridge--prompt-walk :pending))
+     (cdr-safe (assoc (plist-get dsh-bridge--prompt-walk :session)
+		      dsh-bridge--prompt-history)))))
 
 (defun dsh-bridge--prompt-history-position ()
   "Return a history indicator string for a DSH-Prompt buffer.
@@ -2552,27 +2519,23 @@ entry in the history.  If the DSH-Prompt buffer contains an unsent
 prompt (i.e., one still being composed), return an empty string.
 
 This function uses local caches only, and does not contact the host."
-  (let ((list (and dsh-bridge--prompt-history-index
+  (let ((hist (and dsh-bridge--prompt-walk
 		   (dsh-bridge--buffer-prompt-history))))
-    (if (null list)
+    (if (null hist)
 	""
-      (let* ((pending (dsh-bridge--buffer-prompt-pending))
-	     (entry (dsh-bridge--prompt-current-pending))
-	     (label (when entry
-		      (dsh-bridge--prompt-pending-label entry pending))))
+      (let ((label (dsh-bridge--prompt-pending-label)))
 	(format " (%d/%d%s)"
-		(1+ dsh-bridge--prompt-history-index)
-		(length list)
-		(if label
-		    (concat " · "
-			    (propertize label 'face 'dsh-bridge-queue-face))
-		  ""))))))
+		(1+ (plist-get dsh-bridge--prompt-walk :index))
+		(length hist)
+		(if label (concat " · " label) ""))))))
 
 (defun dsh-bridge--prompt-history-refresh (&optional session-id)
   "Fetch the prompt history for this DSH-Prompt buffer.
 With SESSION-ID, fetch that session (the notification handler's exact
-session); otherwise use the effective session.  After updating the
-prompt history, return the committed prompt list."
+session); otherwise use the effective session.  Update the caches and
+return (SESSION-ID . PROMPTS), where SESSION-ID is the host-resolved
+session and PROMPTS is its committed prompt list.  This does not change
+the buffer's binding."
   (let* ((path (dsh-bridge--path "/prompts"
 				 (or session-id (dsh-bridge--effective-session))))
 	 (result (dsh-bridge--request "GET" path nil))
@@ -2588,67 +2551,69 @@ prompt history, return the committed prompt list."
       (setq dsh-bridge--prompt-pending
 	    (cons (cons resolved pending)
 		  (assoc-delete-all resolved dsh-bridge--prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-session resolved)
       ;; Keep the header counts in step with the fetched pending list.
       (dsh-bridge--queue-counts-store
        resolved
        (dsh-bridge--prompt-pending-count pending "queued")
        (dsh-bridge--prompt-pending-count pending "steering"))
-      (cdr (assoc resolved dsh-bridge--prompt-history)))))
+      (cons resolved (or (alist-get 'prompts alist) '())))))
 
 (defun dsh-bridge--prompt-show-history (&optional prompts)
-  "Replace buffer contents from the prompt history.
-If PROMPTS is supplied, use that as a list of prompts; otherwise use
-the return value of `dsh-bridge--buffer-prompt-history'.
-
-Use `dsh-bridge--prompt-history-index' to choose the element of PROMPTS
-to insert; if this is nil, insert `dsh-bridge--prompt-draft' instead."
+  "Populate the DSH-Prompt buffer with its current history walk point.
+If PROMPTS is supplied, use that as a list of prompts; otherwise use the
+return value of `dsh-bridge--buffer-prompt-history'.  If there is no
+active history walk, signal an error."
+  (unless dsh-bridge--prompt-walk
+    (error "No active prompt history walk"))
   (unless prompts
     (setq prompts (dsh-bridge--buffer-prompt-history)))
-  (erase-buffer)
-  (cond
-   (dsh-bridge--prompt-history-index
-    (when-let* ((text (nth dsh-bridge--prompt-history-index prompts)))
-      (insert text)
-      (set-buffer-modified-p nil)))
-   (dsh-bridge--prompt-draft
-    (insert dsh-bridge--prompt-draft))) ; sets the modified flag
+  (let ((inhibit-read-only t))
+    (erase-buffer))
+  (when-let* ((text (nth (plist-get dsh-bridge--prompt-walk :index) prompts)))
+    (insert text))
+  (set-buffer-modified-p nil)
   (goto-char (point-max)))
 
 (defun dsh-bridge-prompt-previous-history ()
   "Move backward through the DSH prompt history.
 Replace the prompt in the current buffer with the previous prompt for
 the current DSH session.  If the buffer has existing non-history
-contents, stash it in `dsh-bridge--prompt-draft', so that a future
-`dsh-bridge-prompt-next-history' can restore it."
+contents, stash them so that `dsh-bridge-prompt-next-history' can
+restore them.  An unbound buffer adopts the host-resolved session before
+the walk starts."
   (interactive)
   (unless (derived-mode-p 'dsh-bridge-prompt-mode)
     (user-error "Not in a DSH-Prompt buffer"))
-  ;; Refetch prompt history if we were composing a draft (not just
-  ;; walking history).
-  (unless dsh-bridge--prompt-history-index
-    (dsh-bridge--prompt-history-refresh))
-  (let ((prompts (dsh-bridge--buffer-prompt-history)))
-    (cond
-     ((null prompts)
-      (message "No earlier prompts."))
-     ;; Stash the draft and freeze the pending prelude for this walk.
-     ((null dsh-bridge--prompt-history-index)
-      (setq-local dsh-bridge--prompt-draft (buffer-string))
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
-      (dsh-bridge--prompt-show-history prompts))
-     ;; If we edited a history prompt, disallow walking to avoid
-     ;; losing data.
-     ((buffer-modified-p)
-      (user-error "Prompt modified; send it or revert buffer first"))
-     ((>= dsh-bridge--prompt-history-index (1- (length prompts)))
-      (message "No earlier prompts."))
-     (t
-      (setq-local dsh-bridge--prompt-history-index
-		  (1+ dsh-bridge--prompt-history-index))
-      (dsh-bridge--prompt-show-history prompts)))))
+  (if (null dsh-bridge--prompt-walk)
+      ;; Refetch and adopt a session, then start the walk.
+      (pcase-let ((`(,session . ,prompts)
+		   (dsh-bridge--prompt-history-refresh)))
+	(let ((pending (copy-tree
+			(cdr-safe (assoc session dsh-bridge--prompt-pending)))))
+	  (if (and (null prompts) (null pending))
+	      (message "No earlier prompts.")
+	    (unless (equal session dsh-bridge--prompt-session)
+	      (dsh-bridge--prompt-bind-session session))
+	    (let ((draft (buffer-string)))
+	      (setq-local dsh-bridge--prompt-walk
+			  (list :session session :index 0
+				:pending pending :draft draft))
+	      (dsh-bridge--prompt-show-history)))))
+    ;; A walk is already active.  If we edited a history prompt,
+    ;; disallow walking to avoid losing data.
+    (let ((prompts (dsh-bridge--buffer-prompt-history)))
+      (cond
+       ((buffer-modified-p)
+	(user-error "Prompt modified; send it or revert buffer first"))
+       ((or (null prompts)
+	    (>= (plist-get dsh-bridge--prompt-walk :index)
+		(1- (length prompts))))
+	(message "No earlier prompts."))
+       (t
+	(setq-local dsh-bridge--prompt-walk
+		    (plist-put dsh-bridge--prompt-walk :index
+			       (1+ (plist-get dsh-bridge--prompt-walk :index))))
+	(dsh-bridge--prompt-show-history prompts))))))
 
 (defun dsh-bridge-prompt-next-history ()
   "Move forward through the DSH prompt history.
@@ -2658,24 +2623,24 @@ stashed in `dsh-bridge-prompt-previous-history'."
   (cond
    ((not (derived-mode-p 'dsh-bridge-prompt-mode))
     (user-error "Not in a DSH-Prompt buffer"))
-   ((null dsh-bridge--prompt-history-index)
+   ((null dsh-bridge--prompt-walk)
     (message "No newer prompts."))
    ;; If we edited a history prompt, disallow walking.
    ((buffer-modified-p)
     (user-error "Prompt modified; send it or revert buffer first"))
    (t
-    (setq-local dsh-bridge--prompt-history-index
-		(unless (zerop dsh-bridge--prompt-history-index)
-		  (1- dsh-bridge--prompt-history-index)))
-    (unless dsh-bridge--prompt-history-index
-      (setq-local dsh-bridge--prompt-pending-snapshot nil))
-    (dsh-bridge--prompt-show-history))))
+    (if (zerop (plist-get dsh-bridge--prompt-walk :index))
+	(dsh-bridge--prompt-restore-draft)
+      (setq-local dsh-bridge--prompt-walk
+		  (plist-put dsh-bridge--prompt-walk :index
+			     (1- (plist-get dsh-bridge--prompt-walk :index))))
+      (dsh-bridge--prompt-show-history)))))
 
 (defun dsh-bridge--prompt-pending-context ()
   "Return (SESSION-ID . ENTRY) for the pending entry at the walk position."
-  (let ((entry (dsh-bridge--prompt-current-pending))
-	(session (dsh-bridge--prompt-history-id)))
-    (and entry session (cons session entry))))
+  (when-let* ((walk dsh-bridge--prompt-walk)
+	      (entry (dsh-bridge--prompt-current-pending)))
+    (cons (plist-get walk :session) entry)))
 
 (defun dsh-bridge--prompt-queue-mutate (session-id item-id action)
   "Post ACTION (\"steer\" or \"remove\") for ITEM-ID in SESSION-ID.
@@ -2713,7 +2678,8 @@ addressed even when another prompt has identical text."
   (let ((position 0))
     (dolist (entry pending)
       (when (equal (alist-get 'placement entry) "queued")
-	(setf (alist-get 'position entry) (cl-incf position))))))
+	(setq position (1+ position))
+	(setf (alist-get 'position entry) position)))))
 
 (defun dsh-bridge--prompt-pending-mark-steering (pending item-id)
   "Mark ITEM-ID as steering in PENDING and renumber its queued entries."
@@ -2732,19 +2698,19 @@ addressed even when another prompt has identical text."
      (dsh-bridge--prompt-pending-count pending "steering"))))
 
 (defun dsh-bridge--prompt-pending-invalidate-others (session-id)
-  "Reset the walk position in other prompt buffers showing SESSION-ID.
-Their cached list has just changed.  Restore a stashed draft that an
-unmodified walk was hiding, then clear the walk and pending snapshot so
-the next M-p refetches instead of trusting a stale index.  An edited
-history entry keeps its visible text as the active draft."
+  "Reset the walk in other prompt buffers walking SESSION-ID.
+Their cached list has just changed.  End the walk so the next M-p
+refetches instead of trusting a stale index.  Restore a stashed draft
+that an unmodified walk was hiding; an edited history entry keeps its
+visible text as the active draft."
   (dolist (buffer (buffer-list))
     (unless (eq buffer (current-buffer))
       (with-current-buffer buffer
 	(when (and (derived-mode-p 'dsh-bridge-prompt-mode)
-		   (equal session-id (dsh-bridge--prompt-history-id)))
-	  (dsh-bridge--prompt-restore-draft)
-	  (setq-local dsh-bridge--prompt-history-index nil)
-	  (setq-local dsh-bridge--prompt-pending-snapshot nil))))))
+		   dsh-bridge--prompt-walk
+		   (equal session-id
+			  (plist-get dsh-bridge--prompt-walk :session)))
+	  (dsh-bridge--prompt-restore-draft))))))
 
 (defun dsh-bridge-prompt-steer ()
   "Steer the queued prompt shown in the prompt history.
@@ -2768,7 +2734,7 @@ stale item leaves the buffer and its text untouched."
       ;; The walk and the session cache may have diverged since the walk
       ;; started; update both without changing the walk's ordering.
       (dsh-bridge--prompt-pending-mark-steering
-       dsh-bridge--prompt-pending-snapshot item-id)
+       (plist-get dsh-bridge--prompt-walk :pending) item-id)
       (dsh-bridge--prompt-pending-mark-steering
        (cdr-safe (assoc session dsh-bridge--prompt-pending)) item-id)
       (dsh-bridge--prompt-pending-recount session)
@@ -2815,9 +2781,7 @@ buffer and its text untouched."
 	 (cdr-safe (assoc session dsh-bridge--prompt-pending)))
 	(dsh-bridge--prompt-pending-recount session)
 	;; The text now lives on as the draft; do not erase or re-show it.
-	(setq-local dsh-bridge--prompt-history-index nil)
-	(setq-local dsh-bridge--prompt-pending-snapshot nil)
-	(setq-local dsh-bridge--prompt-draft nil)
+	(setq-local dsh-bridge--prompt-walk nil)
 	(set-buffer-modified-p (not (string-empty-p (buffer-string))))
 	(when (equal (car-safe (cdr-safe (assoc session dsh-bridge--last-sent)))
 		     (buffer-string))
@@ -2845,26 +2809,22 @@ One small request on prompt open; a failure leaves the last known value."
 				      (car counts) (cdr counts)))))
 
 (defun dsh-bridge--prompt-pending-buffers-for (session-id)
-  "Return every live DSH-Prompt buffer at a draft for SESSION-ID."
+  "Return every live DSH-Prompt buffer at a draft targeting SESSION-ID.
+An unbound prompt targets SESSION-ID when the pinned target names it."
   (seq-filter (lambda (buffer)
 		(with-current-buffer buffer
 		  (and (derived-mode-p 'dsh-bridge-prompt-mode)
-		       (null dsh-bridge--prompt-history-index)
-		       (equal session-id (dsh-bridge--prompt-history-id)))))
+		       (null dsh-bridge--prompt-walk)
+		       (equal session-id (dsh-bridge--effective-session)))))
 	      (buffer-list)))
 
 (defun dsh-bridge--prompt-pending-refresh (session-id)
   "Refetch SESSION-ID's history and pending caches without touching text."
   (setq dsh-bridge--prompt-pending-timers
 	(assoc-delete-all session-id dsh-bridge--prompt-pending-timers))
-  (when-let* ((buffers (dsh-bridge--prompt-pending-buffers-for session-id))
-	      (resolved (with-current-buffer (car buffers)
-			  (ignore-errors
-			    (dsh-bridge--prompt-history-refresh session-id)
-			    dsh-bridge--prompt-history-session))))
-    (dolist (buffer (cdr buffers))
-      (with-current-buffer buffer
-	(setq-local dsh-bridge--prompt-history-session resolved)))
+  (when-let* ((buffers (dsh-bridge--prompt-pending-buffers-for session-id)))
+    (with-current-buffer (car buffers)
+      (ignore-errors (dsh-bridge--prompt-history-refresh session-id)))
     (dsh-bridge--header-refresh)))
 
 (defun dsh-bridge--prompt-pending-schedule (session-id)
@@ -2887,10 +2847,9 @@ frozen."
   "Update prompt history cache with TEXT for SESSION-ID.
 Called from `dsh-bridge-send-text' after a prompt is successfully sent.
 This may be called from any buffer (not only DSH-Prompt).  SENDER, when
-non-nil, is the DSH-Prompt buffer that sent the text; only its walk and
-stash are reset.  Peer prompt buffers resolving to the same session keep
-their drafts, walks, and stashes, and a send from a non-prompt buffer
-resets none of them."
+non-nil, is the DSH-Prompt buffer that sent the text; only its walk is
+reset.  Peer prompt buffers resolving to the same session keep their
+drafts and walks."
   (when session-id
     ;; Add to `dsh-bridge--prompt-history':
     (let ((entry (assoc session-id dsh-bridge--prompt-history)))
@@ -2905,9 +2864,7 @@ resets none of them."
     (when (buffer-live-p sender)
       (with-current-buffer sender
 	(when (derived-mode-p 'dsh-bridge-prompt-mode)
-	  (setq-local dsh-bridge--prompt-history-index nil)
-	  (setq-local dsh-bridge--prompt-draft nil)
-	  (setq-local dsh-bridge--prompt-pending-snapshot nil))))))
+	  (setq-local dsh-bridge--prompt-walk nil))))))
 
 (defun dsh-bridge--revert-prompt-buffer (_ignore-auto _noconfirm)
   "Function to perform `revert-buffer' for DSH-Prompt buffers.
@@ -2915,16 +2872,14 @@ If walking through the prompt history, then:
 - revert to the original form of the prompt if it has been edited;
 - otherwise, return to the latest draft."
   (cond
-   ((null dsh-bridge--prompt-history-index)
+   ((null dsh-bridge--prompt-walk)
     (message "Nothing to revert."))
    ((buffer-modified-p)
     ;; Restore the pristine version of this history entry.
     (dsh-bridge--prompt-show-history))
    (t
     ;; Return to the draft.
-    (setq-local dsh-bridge--prompt-history-index nil)
-    (setq-local dsh-bridge--prompt-pending-snapshot nil)
-    (dsh-bridge--prompt-show-history))))
+    (dsh-bridge--prompt-restore-draft))))
 
 ;;; Text senders (internal)
 
@@ -5852,7 +5807,8 @@ matches the session's last-sent text, confirm first.
 
 A send with no session target is resolved by the host, which reports the
 session it chose; on success, the sending buffer is bound to that
-session, unless there already another prompt buffer bound to it.
+session.  A send that carries the pinned target keeps the buffer's
+unbound state rather than freezing the pin into a binding.
 
 A prompt for a session that is already running follows the behavior set
 in `dsh-bridge-send-while-running': ask (the default), queue the prompt
@@ -5876,13 +5832,11 @@ draft."
     (user-error "Prompt is still queued; use C-c C-t to steer or C-c C-w to withdraw"))
   ;; Let the hook adjust or veto the prompt before it is captured.
   (run-hooks 'dsh-bridge-prompt-send-hook)
-  (let* ((parsed (dsh-bridge--parse-attachments ; strip attachments
+  (let* ((target (dsh-bridge--effective-session))
+	 (parsed (dsh-bridge--parse-attachments ; strip attachments
 		  (substring-no-properties (buffer-string))))
 	 (text (car parsed))
 	 (attachments (cdr parsed))
-	 ;; Only an explicit binding (or the pinned target).
-	 ;; A guessed last-active id must not key the guard.
-	 (guard-session dsh-bridge--prompt-session)
 	 ;; Whether this send leaves the choice of session to the
 	 ;; host.  Note that a send through `dsh-bridge-pinned-target'
 	 ;; must keep following the default.
@@ -5895,7 +5849,7 @@ draft."
      ((and dsh-bridge-prompt-resend-confirm
 	   (equal text (car-safe
 			(cdr-safe
-			 (assoc guard-session dsh-bridge--last-sent))))
+			 (assoc target dsh-bridge--last-sent))))
 	   (not (y-or-n-p "Prompt was previously sent.  Resend it? ")))
       (user-error "Aborted"))
      (t
@@ -5913,11 +5867,9 @@ draft."
 	 ;; This callback runs in the buffer that sent the text:
 	 (lambda (sent-id)
 	   ;; For a target-less send, use the host's report to bind
-	   ;; the buffer to the destination session.  If the session
-	   ;; already has an explicit prompt buffer, leave the sender
-	   ;; alone rather than creating a second explicit binding.
-	   (when (and lazy-p sent-id
-		      (not (dsh-bridge--prompt-buffer-bound-to sent-id)))
+	   ;; the buffer to the destination session.  Once a prompt has
+	   ;; landed, the buffer must not re-roll the host's choice.
+	   (when (and lazy-p sent-id)
 	     (dsh-bridge--prompt-bind-session sent-id))
 	   ;; Judgment call: we drop attachment tags from the kept
 	   ;; text, so an immediate resend cannot re-upload them.
@@ -7522,10 +7474,7 @@ first GET /models succeeds for the session."
 One request each, only when the session's entry is not already cached.	The
 requests are synchronous loopback (like the other prompt-open requests); a
 failure leaves the header segment empty until the next trigger."
-  (when-let* ((session (or dsh-bridge--prompt-session
-			   dsh-bridge-pinned-target
-			   (car-safe dsh-bridge--last-resolved-active)
-			   (dsh-bridge--cache-last-active))))
+  (when-let* ((session (car-safe (dsh-bridge--prompt-display-target))))
     (dsh-bridge--fetch-models session)
     (dsh-bridge--fetch-context session)
     (dsh-bridge--plan-goal-refresh session t)
@@ -7625,7 +7574,8 @@ Models are picked from the host's live catalog via `completing-read'."
 
 (defun dsh-bridge--prompt-buffer (session-id)
   "Prepare and return a DSH-Prompt buffer for SESSION-ID.
-SESSION-ID is a session id string, or nil to follow the pinned target.
+SESSION-ID is a session id string, or nil for an unbound prompt buffer.
+An unbound buffer resolves the pinned target only when a command runs.
 
 If there exists a live DSH-Prompt buffer bound to SESSION-ID, use that,
 preserving any unsent draft (a stashed draft behind a history walk is
@@ -7645,9 +7595,7 @@ The buffer is returned but not displayed."
 	  ;; Erase the buffer and reset its unsent-draft state.
 	  (let ((inhibit-read-only t))
 	    (erase-buffer))
-	  (setq-local dsh-bridge--prompt-history-index nil)
-	  (setq-local dsh-bridge--prompt-draft nil)
-	  (setq-local dsh-bridge--prompt-pending-snapshot nil)
+	  (setq-local dsh-bridge--prompt-walk nil)
 	  (set-buffer-modified-p nil))
 	(dsh-bridge--prompt-bind-session session-id)
 	buffer)
@@ -8154,23 +8102,14 @@ are clickable: mouse-1 turns plan mode off, or pauses and resumes the
 goal (see `dsh-bridge--header-plan-at-mouse' and
 `dsh-bridge--header-goal-at-mouse').  Editing the text clears the sent
 marker.  The `(k/n)' segment appears when walking the prompt history; a
-pending queue entry appends its state and attachment summary.
+pending queue entry appends its placement and, when queued, its position.
 Attachments are not shown here: their tag lines are visible in the
 buffer itself."
-  (let* ((session dsh-bridge--prompt-session)
-	 (qualifier ""))
-    ;; The waterfall names the session a target-less send would be
-    ;; predicted to hit; remember which arm answered, so the header
-    ;; can mark a prediction as one.
-    (unless session
-      (cond ((setq session dsh-bridge-pinned-target)
-	     ;; The send does carry this target, so the name is honest
-	     ;; as it stands (the dispatcher header qualifies it instead).
-	     nil)
-	    ((setq session (car-safe dsh-bridge--last-resolved-active))
-	     (setq qualifier " (last active)"))
-	    ((setq session (dsh-bridge--cache-last-active))
-	     (setq qualifier " (last active)"))))
+  (let* ((target (dsh-bridge--prompt-display-target))
+	 (session (car-safe target))
+	 (qualifier (if (eq (cdr-safe target) 'predicted)
+			" (last active)"
+		      "")))
     (let* ((status (dsh-bridge--status-glyph session))
 	   ;; The qualifier and history position hang off the name
 	   ;; with a plain space, so they ride along as the name's
@@ -8298,9 +8237,7 @@ discarded rather than restored by `dsh-bridge-prompt-next-history'."
     (set-buffer-modified-p nil)
     ;; The walk describes text that no longer exists; a later M-n must not
     ;; restore the draft discarded with it.
-    (setq-local dsh-bridge--prompt-history-index nil)
-    (setq-local dsh-bridge--prompt-draft nil)
-    (setq-local dsh-bridge--prompt-pending-snapshot nil)))
+    (setq-local dsh-bridge--prompt-walk nil)))
 
 (defun dsh-bridge-prompt-stop-or-erase (&optional force)
   "Stop the prompt buffer's running session, or else erase the prompt.
@@ -8330,12 +8267,12 @@ FORCE argument of `dsh-bridge-stop-session'."
 (defun dsh-bridge--menu-prompt-previous-enabled ()
   "Whether the Previous Prompt menu item can act.
 A modified history entry blocks the walk, as `M-p' does."
-  (not (and dsh-bridge--prompt-history-index (buffer-modified-p))))
+  (not (and dsh-bridge--prompt-walk (buffer-modified-p))))
 
 (defun dsh-bridge--menu-prompt-next-enabled ()
   "Whether the Next Prompt menu item can act.
 There is no newer prompt at a draft, and a modified entry blocks the walk."
-  (and dsh-bridge--prompt-history-index
+  (and dsh-bridge--prompt-walk
        (not (buffer-modified-p))))
 
 (defun dsh-bridge--menu-prompt-steer-enabled ()
@@ -8432,11 +8369,12 @@ Only a queued (not already steering) pending entry is steerable."
 
 (defun dsh-bridge--prompt-bind-session (session-id)
   "Bind the current DSH-Prompt buffer to SESSION-ID.
-If SESSION-ID is nil, the buffer instead follows the pinned target.
-An automatically named buffer is renamed for SESSION-ID, or back to the
-canonical name when SESSION-ID is nil; a user-chosen name is kept.
-Update the header, session directory, and metadata.  When the binding
-changes, restore a stashed draft before resetting the history walk.
+If SESSION-ID is nil, the buffer becomes unbound and resolves the pinned
+target only when a command runs.  A buffer that was automatically named
+is renamed for SESSION-ID, or back to the canonical name if that is nil;
+a user-set buffer name is retained.  Also, update the header, session
+directory, and metadata.  If the binding changes, end any history walk,
+restoring its stashed draft unless the visible entry was edited.
 
 This low-level operation never switches buffers or selects another
 prompt buffer."
@@ -8444,15 +8382,11 @@ prompt buffer."
     (user-error "Not in a DSH-Prompt buffer"))
   (unless (equal session-id dsh-bridge--prompt-session)
     ;; The history walk refers to the old session; restore any hidden
-    ;; draft and reset the walk.
+    ;; draft and end the walk.
     (dsh-bridge--prompt-restore-draft)
-    (setq-local dsh-bridge--prompt-history-index nil)
-    (setq-local dsh-bridge--prompt-draft nil)
-    (setq-local dsh-bridge--prompt-history-session nil)
-    (setq-local dsh-bridge--prompt-pending-snapshot nil)
     ;; An automatically named buffer follows the binding: session-derived
-    ;; when bound, canonical when following the pin.  A user-chosen name
-    ;; is never changed.
+    ;; when bound, canonical when unbound.  A user-chosen name is never
+    ;; changed.
     (cond
      (session-id
       (when (dsh-bridge--buffer-auto-named-p)
@@ -8476,7 +8410,7 @@ prompt buffer."
   "Switch to the prompt buffer for SESSION-ID.
 Reuse the target session's prompt buffer if one exists; otherwise reuse
 an empty prompt buffer or create a new buffer.  An unsent draft is never
-discarded.  SESSION-ID nil means following the pinned target."
+discarded.  SESSION-ID nil means an unbound prompt buffer."
   (interactive (list (dsh-bridge--read-session-id "Switch to Session: ")))
   (unless (derived-mode-p 'dsh-bridge-prompt-mode)
     (user-error "Not in a DSH-Prompt buffer"))
@@ -8484,7 +8418,7 @@ discarded.  SESSION-ID nil means following the pinned target."
   (when (called-interactively-p 'any)
     (message "Prompt buffer %s"
 	     (if (null session-id)
-		 "follows the pinned target"
+		 "is unbound"
 	       (format "bound to session \"%s\""
 		       (dsh-bridge--session-label
 			session-id nil nil t))))))
@@ -8494,7 +8428,9 @@ discarded.  SESSION-ID nil means following the pinned target."
 If SESSION-ID is nil, unset the pin.
 
 Update the mode line and reset the cwd of any DSH-Prompt buffer that
-follows the pin.  This function does not fetch or refresh the roster."
+is unbound.  A bound prompt buffer, including one walking its history,
+does not follow the pin and is left alone.  This function does not fetch
+or refresh the roster."
   (setq dsh-bridge-pinned-target session-id)
   (force-mode-line-update t)
   (dolist (buf (buffer-list))

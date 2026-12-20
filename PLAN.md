@@ -201,20 +201,27 @@ name: a buffer already bound to the target is reused (restoring a stashed
 draft before resetting the walk), otherwise any unmodified buffer with no
 draft is reused, otherwise a new buffer is created and the existing draft is
 left in its session-named buffer.  A draft is `buffer-modified-p` or a
-non-empty stashed draft, regardless of the history index.  An explicitly
+non-empty stashed draft, regardless of the history index.  A prompt buffer is
+either explicitly bound or unbound; an unbound buffer resolves the pinned
+target only for the command being invoked.  The pin never retargets a bound
+buffer, and it does not create a stored follow-pin binding.  A history walk is
+one buffer-local record holding its concrete session, position, frozen
+pending prelude, and stashed draft.  `M-p` fetches the history, adopts the
+host-resolved session as the buffer's binding when there is something to
+walk, and only then creates the walk; a walk therefore never carries a
+session identity separate from the binding.  Passive pending refreshes update
+caches and headers but never write a session into a buffer.  An explicitly
 bound prompt buffer is named from its session label when created or
-retargeted; a user-chosen name is kept.  The canonical `*dsh-bridge-prompt*`
-name belongs to the nil-binding (follow-pin) buffer, so a new explicit buffer
-does not need to vacate it.  Only the sending buffer is reset after a
-send; a target-less send binds the sender through the low-level bind only
-when the returned session has no other explicit prompt buffer.  Sending
-commands follow Message mode: `C-c C-c` sends and exits to the view, while
-`C-c C-s` sends and stays in the prompt buffer.  `C-c C-b` switches to
-another session's prompt buffer through the same selection path as opening
-a prompt, so unsent drafts are kept.  `dsh-bridge-prompt` accepts a prefix
-argument to choose a session for one call (current title as default).
-Pending-queue invalidation restores stashed drafts instead of leaving the
-hybrid (no index, hidden stash) state.
+retargeted; a user-chosen name is kept.  The canonical
+`*dsh-bridge-prompt*` name belongs to an unbound buffer, so a new explicit
+buffer does not need to vacate it.  Only the sending buffer is reset after a
+send; a target-less send always binds the sender to the host-reported
+session.  Sending commands follow Message mode: `C-c C-c` sends and exits to
+the view, while `C-c C-s` sends and stays in the prompt buffer.  `C-c C-b`
+switches to another session's prompt buffer through the same selection path
+as opening a prompt, so unsent drafts are kept.  `dsh-bridge-prompt` accepts a
+prefix argument to choose a session for one call (current title as default).
+Pending-queue invalidation ends walks and restores their stashed drafts.
 
 The pre-existing two-unsent-texts case — an edited history entry while a
 draft is stashed behind it — remains out of scope: the visible edit is the
@@ -511,9 +518,9 @@ a separate, implemented feature.
   and DSH-Sessions headers are deliberately unchanged.
 - **Deliberate limits** — no ordered queue list, no atomic in-place edit, no
   attachment names or thumbnails (an attachment-only pending prompt appears
-  as an empty entry marked `attachments only`), and the counts are advisory
-  while a frozen walk is showing an entry that may have changed elsewhere
-  (a mutation resolves it through the host's 409).
+  as an empty history entry, with no special header marker), and the counts
+  are advisory while a frozen walk is showing an entry that may have changed
+  elsewhere (a mutation resolves it through the host's 409).
 - **Interaction to settle** — after a stop, a previously queued prompt starts
   a new turn immediately (`cancel` uses `keepInbox: true`), which can make a
   stop look ineffective; the stop confirmation now warns when that is about

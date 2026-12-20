@@ -57,6 +57,12 @@ test that needs a particular session must run inside such a buffer."
      (setq-local dsh-bridge--prompt-session ,session-id)
      ,@body))
 
+(defun dsh-bridge-test--install-walk (session index pending draft)
+  "Install a prompt-history walk for SESSION with INDEX, PENDING, DRAFT."
+  (setq-local dsh-bridge--prompt-walk
+              (list :session session :index index
+                    :pending (copy-tree pending) :draft draft)))
+
 (ert-deftest dsh-bridge-extra-headers-with-token ()
   (dsh-bridge-test--with-token-file "secret"
     (should (equal (dsh-bridge--extra-headers nil)
@@ -1879,14 +1885,12 @@ is discarded rather than restored by M-n."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-draft "my draft")
-      (setq-local dsh-bridge--prompt-history-index 1)
+      (dsh-bridge-test--install-walk "s1" 1 nil "my draft")
       (dsh-bridge--prompt-show-history (dsh-bridge--buffer-prompt-history))
       (should (equal (dsh-bridge--prompt-history-position) " (2/3)"))
       (dsh-bridge-erase-prompt)
       (should (equal (buffer-string) ""))
-      (should (null dsh-bridge--prompt-history-index))
-      (should (null dsh-bridge--prompt-draft))
+      (should (null dsh-bridge--prompt-walk))
       (should (equal (dsh-bridge--prompt-history-position) ""))
       ;; M-n must not resurrect the discarded draft.
       (dsh-bridge-prompt-next-history)
@@ -2049,8 +2053,10 @@ empty roster errors instead of yielding a follow-the-default binding."
         ;; M-p: newest prompt, draft saved.
         (dsh-bridge-prompt-previous-history)
         (should (equal (buffer-string) "third"))
-        (should (equal dsh-bridge--prompt-draft "my draft"))
-        (should (equal dsh-bridge--prompt-history-index 0))
+        (should (equal (plist-get dsh-bridge--prompt-walk :draft)
+		       "my draft"))
+        (should (equal (plist-get dsh-bridge--prompt-walk :index)
+		       0))
         ;; M-p again: older, then oldest, then stays.
         (dsh-bridge-prompt-previous-history)
         (should (equal (buffer-string) "second"))
@@ -2065,7 +2071,7 @@ empty roster errors instead of yielding a follow-the-default binding."
         (should (equal (buffer-string) "third"))
         (dsh-bridge-prompt-next-history)
         (should (equal (buffer-string) "my draft"))
-        (should (null dsh-bridge--prompt-history-index))))))
+        (should (null dsh-bridge--prompt-walk))))))
 
 (ert-deftest dsh-bridge-prompt-history-fetches ()
   "M-p fetches the effective session's prompts from the host when not cached."
@@ -2097,7 +2103,7 @@ empty roster errors instead of yielding a follow-the-default binding."
         (insert "draft")
         (dsh-bridge-prompt-previous-history)
         (should (equal (buffer-string) "draft"))
-        (should (null dsh-bridge--prompt-history-index))))))
+        (should (null dsh-bridge--prompt-walk))))))
 
 (ert-deftest dsh-bridge-prompt-history-record-send ()
   "A recorded send prepends the text and returns the buffer to the draft slot."
@@ -2108,12 +2114,12 @@ empty roster errors instead of yielding a follow-the-default binding."
       (with-current-buffer buf
         (dsh-bridge-prompt-mode)
         (setq-local dsh-bridge--prompt-session "s1")
-        (setq-local dsh-bridge--prompt-history-index 1))
+        (dsh-bridge-test--install-walk "s1" 1 nil nil))
       (dsh-bridge--prompt-history-record-send "s1" "just sent" buf)
       (should (equal (cdr (assoc "s1" dsh-bridge--prompt-history))
                      (list "just sent" "old")))
       (with-current-buffer buf
-        (should (null dsh-bridge--prompt-history-index)))
+        (should (null dsh-bridge--prompt-walk)))
       (dsh-bridge-test--kill-prompt-buffer))))
 
 (ert-deftest dsh-bridge-prompt-history-edited-blocks-walk ()
@@ -2153,11 +2159,12 @@ draft when the entry shown is pristine."
         (insert " edited")
         (revert-buffer nil t)
         (should (equal (buffer-string) "new"))
-        (should (equal dsh-bridge--prompt-history-index 0))
+        (should (equal (plist-get dsh-bridge--prompt-walk :index)
+		       0))
         ;; Pristine entry: revert returns to the draft.
         (revert-buffer nil t)
         (should (equal (buffer-string) "my draft"))
-        (should (null dsh-bridge--prompt-history-index))))))
+        (should (null dsh-bridge--prompt-walk))))))
 
 (ert-deftest dsh-bridge-send-text-records-history ()
   "A successful send records the prompt into the session history cache."
@@ -2206,7 +2213,8 @@ EXTRA alist pairs replace or add to the default fields."
 	(insert "draft")
 	(dsh-bridge-prompt-previous-history)
 	(should (equal (buffer-string) "steer"))
-	(should (equal dsh-bridge--prompt-draft "draft"))
+	(should (equal (plist-get dsh-bridge--prompt-walk :draft)
+		       "draft"))
 	(should (equal (substring-no-properties (dsh-bridge--prompt-history-position))
 		       " (1/3 · steering)"))
 	(dsh-bridge-prompt-previous-history)
@@ -2222,11 +2230,12 @@ EXTRA alist pairs replace or add to the default fields."
 	(dotimes (_ 3)
 	  (dsh-bridge-prompt-next-history))
 	(should (equal (buffer-string) "draft"))
-	(should (null dsh-bridge--prompt-history-index))))))
+	(should (null dsh-bridge--prompt-walk))))))
 
 (ert-deftest dsh-bridge-prompt-pending-badge-and-header ()
-  "The pending badge names placement, queued position, and attachments;
-the header totals come from the counts cache with no HTTP."
+  "The pending badge names placement and queued position, but gives an
+attachment-only entry no special marker.  The header totals come from the
+counts cache with no HTTP."
   (let ((dsh-bridge--prompt-history nil)
 	(dsh-bridge--prompt-pending
 	 (list (cons "s1"
@@ -2245,17 +2254,18 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 1)
+      (dsh-bridge-test--install-walk "s1" 1
+				     (cdr (assoc "s1" dsh-bridge--prompt-pending))
+				     nil)
       (insert "one")
       (should (equal (substring-no-properties (dsh-bridge--prompt-history-position))
 		     " (2/3 · queued 1/2)"))
-      (setq-local dsh-bridge--prompt-history-index 2)
+      (setq-local dsh-bridge--prompt-walk
+                  (plist-put dsh-bridge--prompt-walk :index 2))
       (should (equal (substring-no-properties (dsh-bridge--prompt-history-position))
-		     " (3/3 · queued 2/2, attachments only)"))
-      (setq-local dsh-bridge--prompt-history-index 1)
+		     " (3/3 · queued 2/2)"))
+      (setq-local dsh-bridge--prompt-walk
+                  (plist-put dsh-bridge--prompt-walk :index 1))
       (insert "one")
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _) (error "header must not perform HTTP"))))
@@ -2280,8 +2290,8 @@ the header totals come from the counts cache with no HTTP."
 		     '(2 . 1))))))
 
 (ert-deftest dsh-bridge-prompt-history-unbound-session-resolution ()
-  "A prompt buffer following the pin walks the host-resolved session."
-  (let ((dsh-bridge-pinned-target "s1")
+  "An unbound prompt adopts the host-resolved session when a walk starts."
+  (let ((dsh-bridge-pinned-target nil)
 	(dsh-bridge--prompt-history nil)
 	(dsh-bridge--prompt-pending nil)
 	(dsh-bridge--session-queue-counts nil))
@@ -2290,13 +2300,87 @@ the header totals come from the counts cache with no HTTP."
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (_method _path _payload)
 		   (cons 200 (list (cons 'sessionId "s1")
-				   (cons 'prompts (list "new" "old")))))))
+				   (cons 'prompts (list "new" "old"))))))
+		((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		 #'ignore))
 	(insert "draft")
 	(dsh-bridge-prompt-previous-history)
 	(should (equal (buffer-string) "new"))
-	(should (equal dsh-bridge--prompt-history-session "s1"))
+	(should (equal dsh-bridge--prompt-session "s1"))
+	(should (equal (plist-get dsh-bridge--prompt-walk :session)
+		       "s1"))
 	(dsh-bridge-prompt-previous-history)
 	(should (equal (buffer-string) "old"))))))
+
+(ert-deftest dsh-bridge-prompt-history-pinned-unbound-binds-before-walk ()
+  "A walk in an unbound prompt adopts the pin, so a later pin change
+cannot retarget the displayed history."
+  (let ((dsh-bridge-pinned-target "s1")
+	(dsh-bridge--prompt-history nil)
+	(dsh-bridge--prompt-pending nil)
+	(dsh-bridge--session-queue-counts nil))
+    (with-temp-buffer
+      (dsh-bridge-prompt-mode)
+      (cl-letf (((symbol-function 'dsh-bridge--request)
+		 (lambda (_method path _payload)
+		   (should (equal path "/prompts?sessionId=s1"))
+		   (cons 200 (list (cons 'sessionId "s1")
+				   (cons 'prompts (list "new" "old"))))))
+		((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		 #'ignore))
+	(insert "draft")
+	(dsh-bridge-prompt-previous-history)
+	(should (equal dsh-bridge--prompt-session "s1"))
+	(should (equal (plist-get dsh-bridge--prompt-walk :session)
+		       "s1"))
+	(dsh-bridge--set-pinned-target "s2")
+	(should (equal dsh-bridge--prompt-session "s1"))
+	(should (equal (plist-get dsh-bridge--prompt-walk :session)
+		       "s1"))
+	(should (equal (buffer-string) "new"))))))
+
+(ert-deftest dsh-bridge-prompt-history-empty-unbound-stays-unbound ()
+  "An empty history fetch does not adopt the host-resolved session."
+  (let ((dsh-bridge-pinned-target nil)
+	(dsh-bridge--prompt-history nil)
+	(dsh-bridge--prompt-pending nil)
+	(dsh-bridge--session-queue-counts nil))
+    (with-temp-buffer
+      (dsh-bridge-prompt-mode)
+      (cl-letf (((symbol-function 'dsh-bridge--request)
+		 (lambda (&rest _)
+		   (cons 200 (list (cons 'sessionId "s1")
+				   (cons 'prompts nil)
+				   (cons 'pending nil))))))
+	(insert "draft")
+	(dsh-bridge-prompt-previous-history)
+	(should-not dsh-bridge--prompt-session)
+	(should-not dsh-bridge--prompt-walk)
+	(should (equal (buffer-string) "draft"))))))
+
+(ert-deftest dsh-bridge-prompt-history-pending-only-unbound-binds ()
+  "A pending-only history adopts the host-resolved session and starts a walk."
+  (let ((dsh-bridge-pinned-target nil)
+	(dsh-bridge--prompt-history nil)
+	(dsh-bridge--prompt-pending nil)
+	(dsh-bridge--session-queue-counts nil))
+    (with-temp-buffer
+      (dsh-bridge-prompt-mode)
+      (cl-letf (((symbol-function 'dsh-bridge--request)
+		 (lambda (&rest _)
+		   (cons 200 (list (cons 'sessionId "s1")
+				   (cons 'prompts nil)
+				   (cons 'pending
+					 (list (dsh-bridge-test--pending-entry
+						"m1" "queued" "queued")))))))
+		((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		 #'ignore))
+	(insert "draft")
+	(dsh-bridge-prompt-previous-history)
+	(should (equal dsh-bridge--prompt-session "s1"))
+	(should (equal (plist-get dsh-bridge--prompt-walk :session)
+		       "s1"))
+	(should (equal (buffer-string) "queued"))))))
 
 (ert-deftest dsh-bridge-prompt-steer-sends-exact-item ()
   "C-c C-t posts the shown item's id and flips it to steering."
@@ -2309,10 +2393,8 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (insert "text")
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (method path payload)
@@ -2340,14 +2422,13 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _) (error "must not post"))))
 	(should-error (dsh-bridge-prompt-steer) :type 'user-error))
-      (setq-local dsh-bridge--prompt-history-index 1)
+      (setq-local dsh-bridge--prompt-walk
+                  (plist-put dsh-bridge--prompt-walk :index 1))
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _) (error "must not post"))))
 	(should-error (dsh-bridge-prompt-steer) :type 'user-error)))))
@@ -2360,10 +2441,8 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (insert "text")
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _)
@@ -2384,10 +2463,8 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (insert "withdraw me")
       (set-buffer-modified-p nil)
       (cl-letf (((symbol-function 'dsh-bridge--request)
@@ -2395,7 +2472,7 @@ the header totals come from the counts cache with no HTTP."
 		((symbol-function 'yes-or-no-p) (lambda (_prompt) t)))
 	(dsh-bridge-prompt-withdraw))
       (should (equal (buffer-string) "withdraw me"))
-      (should (null dsh-bridge--prompt-history-index))
+      (should (null dsh-bridge--prompt-walk))
       (should (buffer-modified-p))
       (should (null (cdr (assoc "s1" dsh-bridge--prompt-pending))))
       (should (null (assoc "s1" dsh-bridge--last-sent)))
@@ -2411,10 +2488,8 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (insert "text")
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _)
@@ -2422,7 +2497,8 @@ the header totals come from the counts cache with no HTTP."
 		((symbol-function 'yes-or-no-p) (lambda (_prompt) t)))
 	(dsh-bridge-prompt-withdraw))
       (should (equal (buffer-string) "text"))
-      (should (equal dsh-bridge--prompt-history-index 0))
+      (should (equal (plist-get dsh-bridge--prompt-walk :index)
+		     0))
       (should (consp (assoc "s1" dsh-bridge--prompt-pending))))))
 
 (ert-deftest dsh-bridge-send-and-exit-refuses-pending ()
@@ -2433,10 +2509,8 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (insert "text")
       (cl-letf (((symbol-function 'dsh-bridge--http)
 		 (lambda (&rest _) (error "must not send"))))
@@ -2449,7 +2523,6 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
       (insert "draft")
       (cl-letf (((symbol-function 'run-at-time)
 		 (lambda (_secs _repeat function &rest args)
@@ -2474,10 +2547,8 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (insert "queued text")
       (cl-letf (((symbol-function 'run-at-time)
 		 (lambda (&rest _) (push t timers) 'fake-timer)))
@@ -2504,12 +2575,10 @@ the header totals come from the counts cache with no HTTP."
 	  (dolist (buffer (list walker draft))
 	    (with-current-buffer buffer
 	      (dsh-bridge-prompt-mode)
-	      (setq-local dsh-bridge--prompt-session "s1")
-	      (setq-local dsh-bridge--prompt-history-session "s1")))
+	      (setq-local dsh-bridge--prompt-session "s1")))
 	  (with-current-buffer walker
-	    (setq-local dsh-bridge--prompt-pending-snapshot
-			(copy-tree (dsh-bridge--buffer-prompt-pending)))
-	    (setq-local dsh-bridge--prompt-history-index 0)
+	    (dsh-bridge-test--install-walk
+	     "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
 	    (insert "first"))
 	  (with-current-buffer draft
 	    (insert "draft"))
@@ -2544,19 +2613,17 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (insert "text 1")
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _) (cons 200 (list (cons 'accepted t))))))
 	(dsh-bridge-prompt-steer))
       (should (equal (mapcar (lambda (entry) (alist-get 'placement entry))
-			     dsh-bridge--prompt-pending-snapshot)
+			     (plist-get dsh-bridge--prompt-walk :pending))
 		     '("steering" "queued" "queued")))
       (should (equal (mapcar (lambda (entry) (alist-get 'position entry))
-			     dsh-bridge--prompt-pending-snapshot)
+			     (plist-get dsh-bridge--prompt-walk :pending))
 		     '(nil 1 2)))
       (should (equal (cdr (assoc "s1" dsh-bridge--session-queue-counts))
 		     '(2 . 1))))))
@@ -2573,10 +2640,8 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (insert "text 1")
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _) (cons 200 (list (cons 'accepted t)))))
@@ -2602,10 +2667,8 @@ the header totals come from the counts cache with no HTTP."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _) (error "declined withdrawal must not post")))
 		((symbol-function 'yes-or-no-p)
@@ -2627,7 +2690,6 @@ Send's enable form is simply `(not (dsh-bridge--menu-prompt-pending))'."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-session "s1")
       (insert "draft")
       ;; A draft: nothing is pending, so Send can act; there is no newer
       ;; prompt and no pending queue entry under the cursor.
@@ -2639,9 +2701,8 @@ Send's enable form is simply `(not (dsh-bridge--menu-prompt-pending))'."
       ;; Walking the queued entry: Send is shaded (it would duplicate the
       ;; pending prompt), while both navigation directions and both queue
       ;; actions can act.
-      (setq-local dsh-bridge--prompt-pending-snapshot
-		  (copy-tree (dsh-bridge--buffer-prompt-pending)))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk
+       "s1" 0 (cdr (assoc "s1" dsh-bridge--prompt-pending)) nil)
       (erase-buffer)
       (insert "queued text")
       (set-buffer-modified-p nil)
@@ -2654,14 +2715,16 @@ Send's enable form is simply `(not (dsh-bridge--menu-prompt-pending))'."
       (erase-buffer)
       (insert "steering text")
       (set-buffer-modified-p nil)
-      (setq-local dsh-bridge--prompt-history-index 1)
+      (setq-local dsh-bridge--prompt-walk
+                  (plist-put dsh-bridge--prompt-walk :index 1))
       (should-not (dsh-bridge--menu-prompt-steer-enabled))
       (should (dsh-bridge--menu-prompt-withdraw-enabled))
       ;; A committed entry: Send acts, the queue actions do not.
       (erase-buffer)
       (insert "committed")
       (set-buffer-modified-p nil)
-      (setq-local dsh-bridge--prompt-history-index 2)
+      (setq-local dsh-bridge--prompt-walk
+                  (plist-put dsh-bridge--prompt-walk :index 2))
       (should-not (dsh-bridge--menu-prompt-pending))
       (should-not (dsh-bridge--menu-prompt-steer-enabled))
       (should-not (dsh-bridge--menu-prompt-withdraw-enabled))
@@ -8275,7 +8338,7 @@ strings it saw."
         (setq session dsh-bridge--prompt-session)))
     (dsh-bridge-test--kill-prompt-buffer)
     (cons session (nreverse messages))))
-(ert-deftest dsh-bridge-send-and-exit-pins-lazy-send ()
+(ert-deftest dsh-bridge-send-and-exit-adopts-lazy-send ()
   "A target-less send adopts the host-reported session as the buffer binding.
 The response is the only ground truth about where the host put the prompt,
 so the buffer must stop re-rolling the host's last-active resolution on
@@ -8285,7 +8348,7 @@ every later send from it."
     (should-not (seq-some (lambda (m) (string-match-p "bound to session" m))
                           (cdr result)))))
 
-(ert-deftest dsh-bridge-send-and-exit-does-not-pin-explicit-targets ()
+(ert-deftest dsh-bridge-send-and-exit-does-not-adopt-explicit-targets ()
   "Only a send with no target at all adopts the host's session.
 A send through the pinned target carries that target explicitly, and a
 bound buffer carries its own: neither may be frozen to the host's answer."
@@ -10223,11 +10286,11 @@ following on."
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
-      (setq-local dsh-bridge--prompt-history-index nil)
       (should (equal (dsh-bridge--prompt-history-position) ""))
-      (setq-local dsh-bridge--prompt-history-index 0)
+      (dsh-bridge-test--install-walk "s1" 0 nil nil)
       (should (equal (dsh-bridge--prompt-history-position) " (1/3)"))
-      (setq-local dsh-bridge--prompt-history-index 2)
+      (setq-local dsh-bridge--prompt-walk
+                  (plist-put dsh-bridge--prompt-walk :index 2))
       (should (equal (dsh-bridge--prompt-history-position) " (3/3)")))))
 
 (ert-deftest dsh-bridge-session-update-last-active ()
@@ -16006,16 +16069,16 @@ session is opened."
       (let ((second (with-current-buffer first
 		      (insert "history text")
 		      (set-buffer-modified-p nil)
-		      (setq-local dsh-bridge--prompt-history-index 0)
-		      (setq-local dsh-bridge--prompt-draft "hidden draft")
-		      (setq-local dsh-bridge--prompt-pending-snapshot
-				'(((id . "m1"))))
+		      (dsh-bridge-test--install-walk
+		       "s1" 0 '(((id . "m1"))) "hidden draft")
 		      (dsh-bridge--prompt-buffer "s2"))))
 	(should-not (eq first second))
 	(with-current-buffer first
 	  (should (equal (buffer-string) "history text"))
-	  (should (equal dsh-bridge--prompt-draft "hidden draft"))
-	  (should (equal dsh-bridge--prompt-history-index 0))
+	  (should (equal (plist-get dsh-bridge--prompt-walk :draft)
+			 "hidden draft"))
+	  (should (equal (plist-get dsh-bridge--prompt-walk :index)
+			 0))
 	  (should (null (buffer-modified-p))))
 	(with-current-buffer second
 	  (should (equal dsh-bridge--prompt-session "s2"))))))
@@ -16029,36 +16092,32 @@ session is opened."
       (with-current-buffer buf
 	(insert "history text")
 	(set-buffer-modified-p nil)
-	(setq-local dsh-bridge--prompt-history-index 0)
-	(setq-local dsh-bridge--prompt-draft "hidden draft"))
+	(dsh-bridge-test--install-walk "s1" 0 nil "hidden draft"))
       (should (eq (dsh-bridge--prompt-buffer "s1") buf))
       (with-current-buffer buf
 	(should (equal (buffer-string) "hidden draft"))
 	(should (buffer-modified-p))
-	(should (null dsh-bridge--prompt-history-index))
-	(should (null dsh-bridge--prompt-draft)))))
+	(should (null dsh-bridge--prompt-walk)))))
   (dsh-bridge-test--kill-prompt-buffer))
 
-(ert-deftest dsh-bridge-prompt-hybrid-stash-is-a-draft ()
-  "A legacy hybrid state (no history index, unmodified text, non-empty
-stash) counts as a draft and restores the stash on reopening."
+(ert-deftest dsh-bridge-prompt-stashed-draft-is-precious ()
+  "A walk's hidden non-empty stash counts as a draft and is restored on
+reopening."
   (dsh-bridge-test--kill-prompt-buffer)
   (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
     (let ((buf (get-buffer-create dsh-bridge-prompt-buffer-name)))
       (with-current-buffer buf
 	(dsh-bridge-prompt-mode)
 	(setq-local dsh-bridge--prompt-session "s1")
-	(setq-local dsh-bridge--prompt-history-index nil)
-	(setq-local dsh-bridge--prompt-draft "hidden draft")
 	(insert "history text")
 	(set-buffer-modified-p nil)
+	(dsh-bridge-test--install-walk "s1" 0 nil "hidden draft")
 	(should (dsh-bridge--prompt-draft-p)))
       (should (eq (dsh-bridge--prompt-buffer "s1") buf))
       (with-current-buffer buf
 	(should (equal (buffer-string) "hidden draft"))
 	(should (buffer-modified-p))
-	(should (null dsh-bridge--prompt-history-index))
-	(should (null dsh-bridge--prompt-draft)))))
+	(should (null dsh-bridge--prompt-walk)))))
   (dsh-bridge-test--kill-prompt-buffer))
 
 (ert-deftest dsh-bridge-prompt-reuses-pristine-history ()
@@ -16070,13 +16129,13 @@ with its old history text erased."
       (with-current-buffer buf
 	(insert "history text")
 	(set-buffer-modified-p nil)
-	(setq-local dsh-bridge--prompt-history-index 0))
+	(dsh-bridge-test--install-walk "s1" 0 nil nil))
       (let ((reused (dsh-bridge--prompt-buffer "s2")))
 	(should (eq reused buf))
 	(with-current-buffer reused
 	  (should (equal (buffer-string) ""))
 	  (should (equal dsh-bridge--prompt-session "s2"))
-	  (should (null dsh-bridge--prompt-history-index))))))
+	  (should (null dsh-bridge--prompt-walk))))))
   (dsh-bridge-test--kill-prompt-buffer))
 
 (ert-deftest dsh-bridge-prompt-set-session-switches-to-existing ()
@@ -16090,10 +16149,9 @@ to that buffer and leaves the current buffer untouched."
 	  (with-current-buffer current
 	    (dsh-bridge-prompt-mode)
 	    (setq-local dsh-bridge--prompt-session "s1")
-	    (setq-local dsh-bridge--prompt-history-index 0)
-	    (setq-local dsh-bridge--prompt-draft "stash")
 	    (insert "history")
-	    (set-buffer-modified-p nil))
+	    (set-buffer-modified-p nil)
+	    (dsh-bridge-test--install-walk "s1" 0 nil "stash"))
 	  (with-current-buffer target
 	    (dsh-bridge-prompt-mode)
 	    (setq-local dsh-bridge--prompt-session "s2")
@@ -16109,8 +16167,10 @@ to that buffer and leaves the current buffer untouched."
 	    (with-current-buffer current
 	      (should (equal (buffer-string) "history"))
 	      (should (equal dsh-bridge--prompt-session "s1"))
-	      (should (equal dsh-bridge--prompt-draft "stash"))
-	      (should (equal dsh-bridge--prompt-history-index 0)))))
+	      (should (equal (plist-get dsh-bridge--prompt-walk :draft)
+			     "stash"))
+	      (should (equal (plist-get dsh-bridge--prompt-walk :index)
+			     0)))))
       (kill-buffer current)
       (kill-buffer target))))
 
@@ -16124,10 +16184,9 @@ its buffer and opens a prompt buffer for the target session."
 	  (with-current-buffer buf
 	    (dsh-bridge-prompt-mode)
 	    (setq-local dsh-bridge--prompt-session "s1")
-	    (setq-local dsh-bridge--prompt-history-index 0)
-	    (setq-local dsh-bridge--prompt-draft "stash")
 	    (insert "history")
-	    (set-buffer-modified-p nil))
+	    (set-buffer-modified-p nil)
+	    (dsh-bridge-test--install-walk "s1" 0 nil "stash"))
 	  (let ((opened nil))
 	    (cl-letf (((symbol-function 'pop-to-buffer)
 		       (lambda (buffer &rest _) (setq opened buffer)))
@@ -16143,8 +16202,10 @@ its buffer and opens a prompt buffer for the target session."
 	  (with-current-buffer buf
 	    (should (equal dsh-bridge--prompt-session "s1"))
 	    (should (equal (buffer-string) "history"))
-	    (should (equal dsh-bridge--prompt-draft "stash"))
-	    (should (equal dsh-bridge--prompt-history-index 0))
+	    (should (equal (plist-get dsh-bridge--prompt-walk :draft)
+			   "stash"))
+	    (should (equal (plist-get dsh-bridge--prompt-walk :index)
+			   0))
 	    (should-not (buffer-modified-p))))
       (kill-buffer buf))))
 
@@ -16163,43 +16224,40 @@ buffer resolving to the same session keeps its walk and stash."
 	(progn
 	  (with-current-buffer peer
 	    (dsh-bridge-prompt-mode)
-	    (setq-local dsh-bridge--prompt-session nil)
-	    (setq-local dsh-bridge--prompt-history-session "s1")
-	    (setq-local dsh-bridge--prompt-history-index 1)
-	    (setq-local dsh-bridge--prompt-draft "peer stash")
-	    (setq-local dsh-bridge--prompt-pending-snapshot '(((id . "p"))))
+	    (setq-local dsh-bridge--prompt-session "s1")
 	    (insert "peer history")
-	    (set-buffer-modified-p nil))
+	    (set-buffer-modified-p nil)
+	    (dsh-bridge-test--install-walk
+	     "s1" 1 '(((id . "p"))) "peer stash"))
 	  (with-current-buffer sender
 	    (dsh-bridge-prompt-mode)
 	    (setq-local dsh-bridge--prompt-session "s1")
-	    (setq-local dsh-bridge--prompt-history-session "s1")
-	    (setq-local dsh-bridge--prompt-history-index 1)
-	    (setq-local dsh-bridge--prompt-draft "sender stash")
-	    (setq-local dsh-bridge--prompt-pending-snapshot '(((id . "s"))))
 	    (insert "hello")
+	    (dsh-bridge-test--install-walk
+	     "s1" 1 '(((id . "s"))) "sender stash")
 	    (cl-letf (((symbol-function 'dsh-bridge--http)
 		       (lambda (&rest _)
 			 (list nil "{\"sessionId\":\"s1\"}" 200)))
 		      ((symbol-function 'message) #'ignore))
 	      (dsh-bridge-send-text "hello")))
 	  (with-current-buffer sender
-	    (should (null dsh-bridge--prompt-history-index))
-	    (should (null dsh-bridge--prompt-draft))
-	    (should (null dsh-bridge--prompt-pending-snapshot)))
+	    (should (null dsh-bridge--prompt-walk)))
 	  (with-current-buffer peer
-	    (should (equal dsh-bridge--prompt-history-index 1))
-	    (should (equal dsh-bridge--prompt-draft "peer stash"))
-	    (should (equal dsh-bridge--prompt-pending-snapshot '(((id . "p")))))
+	    (should (equal (plist-get dsh-bridge--prompt-walk :index)
+			   1))
+	    (should (equal (plist-get dsh-bridge--prompt-walk :draft)
+			   "peer stash"))
+	    (should (equal (plist-get dsh-bridge--prompt-walk :pending)
+			   '(((id . "p")))))
 	    (should (equal (buffer-string) "peer history")))
 	  (should (equal (cdr (assoc "s1" dsh-bridge--prompt-history))
 			 (list "hello"))))
       (kill-buffer peer)
       (kill-buffer sender))))
 
-(ert-deftest dsh-bridge-lazy-send-respects-existing-explicit-prompt ()
-  "A target-less send in a nil-bound prompt buffer does not bind itself to
-the returned session when an explicit prompt buffer already exists for it."
+(ert-deftest dsh-bridge-lazy-send-adopts-session ()
+  "A target-less send adopts the host-reported session even when another
+explicit prompt buffer already holds that session."
   (dsh-bridge-test--kill-prompt-buffer)
   (let ((peer (generate-new-buffer "*explicit-s1*"))
 	(sender nil)
@@ -16225,6 +16283,8 @@ the returned session when an explicit prompt buffer already exists for it."
 	    (cl-letf (((symbol-function 'dsh-bridge--http)
 		       (lambda (&rest _)
 			 (list nil "{\"sessionId\":\"s1\"}" 200)))
+		      ((symbol-function 'dsh-bridge--refresh-prompt-metadata)
+		       #'ignore)
 		      ((symbol-function 'dsh-bridge--prompt-exit)
 		       (lambda (&rest _)
 			 (setq exit-buffer (current-buffer))))
@@ -16233,7 +16293,7 @@ the returned session when an explicit prompt buffer already exists for it."
 		(dsh-bridge-send-and-exit))))
 	  (should (eq exit-buffer sender))
 	  (with-current-buffer sender
-	    (should (null dsh-bridge--prompt-session)))
+	    (should (equal dsh-bridge--prompt-session "s1")))
 	  (with-current-buffer peer
 	    (should (equal dsh-bridge--prompt-session "s1"))
 	    (should (equal (buffer-string) "peer draft"))
@@ -16251,20 +16311,16 @@ buffer, so the draft survives and is not reused for another session."
 	  (with-current-buffer peer
 	    (dsh-bridge-prompt-mode)
 	    (setq-local dsh-bridge--prompt-session "s1")
-	    (setq-local dsh-bridge--prompt-history-session "s1")
-	    (setq-local dsh-bridge--prompt-history-index 0)
-	    (setq-local dsh-bridge--prompt-draft "hidden")
-	    (setq-local dsh-bridge--prompt-pending-snapshot '(((id . "m1"))))
 	    (insert "history")
-	    (set-buffer-modified-p nil))
+	    (set-buffer-modified-p nil)
+	    (dsh-bridge-test--install-walk
+	     "s1" 0 '(((id . "m1"))) "hidden"))
 	  (with-current-buffer current
 	    (dsh-bridge--prompt-pending-invalidate-others "s1"))
 	  (with-current-buffer peer
 	    (should (equal (buffer-string) "hidden"))
 	    (should (buffer-modified-p))
-	    (should (null dsh-bridge--prompt-history-index))
-	    (should (null dsh-bridge--prompt-draft))
-	    (should (null dsh-bridge--prompt-pending-snapshot)))
+	    (should (null dsh-bridge--prompt-walk)))
 	  (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata)
 		     #'ignore))
 	    (let ((other (dsh-bridge--prompt-buffer "s2")))
@@ -16286,26 +16342,21 @@ visible active draft."
 	  (with-current-buffer peer
 	    (dsh-bridge-prompt-mode)
 	    (setq-local dsh-bridge--prompt-session "s1")
-	    (setq-local dsh-bridge--prompt-history-session "s1")
-	    (setq-local dsh-bridge--prompt-history-index 0)
-	    (setq-local dsh-bridge--prompt-draft "stash")
-	    (setq-local dsh-bridge--prompt-pending-snapshot '(((id . "m1"))))
 	    (insert "edited")
-	    (set-buffer-modified-p t))
+	    (set-buffer-modified-p t)
+	    (dsh-bridge-test--install-walk "s1" 0 '(((id . "m1"))) "stash"))
 	  (with-current-buffer current
 	    (dsh-bridge--prompt-pending-invalidate-others "s1"))
 	  (with-current-buffer peer
 	    (should (equal (buffer-string) "edited"))
 	    (should (buffer-modified-p))
-	    (should (null dsh-bridge--prompt-history-index))
-	    (should (null dsh-bridge--prompt-pending-snapshot))))
+	    (should (null dsh-bridge--prompt-walk))))
       (kill-buffer peer)
       (kill-buffer current))))
 
-(ert-deftest dsh-bridge-prompt-pending-refresh-updates-both-bindings ()
-  "A pending refresh updates every at-draft prompt buffer resolving to the
-session, including a nil-binding and an explicit-session buffer, with one
-history fetch."
+(ert-deftest dsh-bridge-prompt-pending-refresh-does-not-bind ()
+  "A pending refresh updates the caches for every at-draft prompt buffer
+targeting the session without writing a session into either buffer."
   (dsh-bridge-test--kill-prompt-buffer)
   (let ((dsh-bridge-pinned-target "s1")
 	(dsh-bridge--prompt-history nil)
@@ -16334,10 +16385,12 @@ history fetch."
 	    (dsh-bridge--prompt-pending-refresh "s1"))
 	  (should (= requests 1))
 	  (with-current-buffer follow
-	    (should (equal dsh-bridge--prompt-history-session "s1"))
+	    (should-not dsh-bridge--prompt-session)
+	    (should-not dsh-bridge--prompt-walk)
 	    (should (equal (buffer-string) "follow draft")))
 	  (with-current-buffer explicit
-	    (should (equal dsh-bridge--prompt-history-session "s1"))
+	    (should (equal dsh-bridge--prompt-session "s1"))
+	    (should-not dsh-bridge--prompt-walk)
 	    (should (equal (buffer-string) "explicit draft"))))
       (kill-buffer follow)
       (kill-buffer explicit)))
@@ -16428,29 +16481,32 @@ while a user-chosen name is kept."
       (when (buffer-live-p dummy) (kill-buffer dummy))
       (dsh-bridge-test--kill-prompt-buffer))))
 
-(ert-deftest dsh-bridge-prompt-nil-binding-name-and-stash-survive ()
-  "The nil/follow-pin prompt buffer keeps its canonical name and its stash
-across pin changes."
+(ert-deftest dsh-bridge-prompt-bound-walk-survives-pin-change ()
+  "A bound prompt buffer's walk and stash are unaffected by a pin change."
   (dsh-bridge-test--kill-prompt-buffer)
   (let ((dsh-bridge--sessions-cache
-	 '(((id . "s1") (title . "New") (live . t) (cwd . "/w/s1"))))
+	 '(((id . "s1") (title . "One") (live . t) (cwd . "/w/s1"))
+	   ((id . "s2") (title . "Two") (live . t) (cwd . "/w/s2"))))
 	(dsh-bridge-pinned-target nil))
     (let ((buf (get-buffer-create dsh-bridge-prompt-buffer-name)))
       (with-current-buffer buf
 	(dsh-bridge-prompt-mode)
-	(setq-local dsh-bridge--prompt-history-index 1)
-	(setq-local dsh-bridge--prompt-draft "hidden")
+	(setq-local dsh-bridge--prompt-session "s1")
 	(insert "history")
-	(set-buffer-modified-p nil))
-      (dsh-bridge--set-pinned-target "s1")
+	(set-buffer-modified-p nil)
+	(dsh-bridge-test--install-walk "s1" 1 nil "hidden"))
+      (dsh-bridge--set-pinned-target "s2")
       (should (equal (buffer-name buf) dsh-bridge-prompt-buffer-name))
       (with-current-buffer buf
-	(should (equal dsh-bridge--prompt-draft "hidden"))
-	(should (equal dsh-bridge--prompt-history-index 1))
+	(should (equal dsh-bridge--prompt-session "s1"))
+	(should (equal (plist-get dsh-bridge--prompt-walk :draft)
+		       "hidden"))
+	(should (equal (plist-get dsh-bridge--prompt-walk :index)
+		       1))
 	(should (equal (buffer-string) "history")))))
   (dsh-bridge-test--kill-prompt-buffer))
 
-(ert-deftest dsh-bridge-prompt-nil-rebind-reclaims-canonical ()
+(ert-deftest dsh-bridge-prompt-unbound-rebind-reclaims-canonical ()
   "An automatically named prompt buffer returns to the canonical name when
 rebound to nil, and stops carrying an automatic name."
   (dsh-bridge-test--kill-prompt-buffer)
