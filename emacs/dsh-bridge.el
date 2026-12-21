@@ -13,7 +13,7 @@
 ;; GNU General Public License for more details.
 ;;
 ;; You should have received a copy of the GNU General Public License
-;; along with this program.	 If not, see <https://www.gnu.org/licenses/>.
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 ;; Author: Chong Yidong <cyd@stupidchicken.com>
 ;; Version: 0.21.1
@@ -47,11 +47,9 @@
 ;; (a dwim action that fetches, replies, etc.), f to fetch output, r
 ;; to compose a reply, etc.
 ;;
-;; The DSH-View buffer shows assistant text fetched from DSH.
-;; Typically, each DSH-View buffer contains one turn (i.e., all
-;; replies from a prompt to an idle reply), with mid-turn segments
-;; separated by dividers.  From here, type r to compose a reply for
-;; the session, M-p/M-n to cycle through the turn history, etc.
+;; The DSH-View buffer shows LLM-generated text fetched from DSH.
+;; From here, type r to compose a reply for the session, M-p/M-n to
+;; cycle through the turn history, etc.
 ;;
 ;; From the DSH-Prompt buffer, you can type out prompts for DSH and
 ;; send them with C-c C-c.  Type C-c C-f to open the corresponding
