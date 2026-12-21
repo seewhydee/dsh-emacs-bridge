@@ -2888,24 +2888,21 @@ If walking through the prompt history, then:
 
 (defun dsh-bridge-send-text (text &optional on-success attachments mode)
   "Send TEXT to the DSH session as a prompt.
-The session is resolved from the invoking buffer: its own session binding
-first, then the pinned target.  A caller that must address a particular
-session does so by calling this from a buffer bound to it (see
-`dsh-bridge-set-prompt-session') or by pinning that session.
+The destination session is the one the current buffer is bound to, if
+any, or else the pinned target session.
 
-If ON-SUCCESS is a function, it is called with SENT-SESSION-ID in the
-success branch of the send, after the history is recorded.  The callback
+If ON-SUCCESS is a function, it is called with SENT-SESSION-ID once the
+send succeeds, after the prompt history has been updated.  The callback
 runs in the same buffer that was current when this function is called.
 
-ATTACHMENTS, when non-nil, is a list of plists (:path PATH) to upload
-with the prompt; PATH must be absolute.
+ATTACHMENTS, if non-nil, should be a list of plists (:path PATH ...) to
+upload with the prompt.  Each PATH must be absolute.
 
-MODE selects how the host deposits the prompt: nil for an ordinary
-follow-up turn, `queue' for the same deposit with a message saying it
-waits for the running turn, and `steer' to steer the nearest step of a
-running turn (the web UI's \"steer message\").	The host cannot report
-whether a steer reached a step boundary, so a steered send says only
-that steering was requested."
+MODE selects how the prompt should be treated, and should be nil for an
+ordinary follow-up turn, `queue' to queue the prompt for after a running
+turn (this has the same effect as nil, except for a message saying the
+prompt is queued), or `steer' to steer a running turn (it is up to the
+host to decide when to inject the steering prompt)."
   (let* ((target (dsh-bridge--effective-session))
 	 (sender (and (derived-mode-p 'dsh-bridge-prompt-mode)
 		      (current-buffer)))
@@ -2935,11 +2932,10 @@ that steering was requested."
 		(message "dsh-bridge: prompt sent, but host reported no session")
 	      ;; Mark the session as running, so status indicators are
 	      ;; updated immediately without waiting for the notifier.
-	      ;; A failed turn-start is corrected later.  Skip the guess
-	      ;; when the tracker moved while the request was in flight:
-	      ;; a fast turn can start and finish before the response
-	      ;; lands, and its `turn-complete' is the truth (overwriting
-	      ;; it with a stale running would prompt the next send).
+	      ;; A failed turn-start is corrected later.  Skip the
+	      ;; guess when the tracker moved while the request was in
+	      ;; flight: a fast turn can start and finish before the
+	      ;; response lands, and its `turn-complete' is the truth.
 	      (dsh-bridge--status-set-if-unmoved revisions sent-id 'running)
 	      (dsh-bridge--status-event-render sent-id)
 	      (message "dsh-bridge: %s"
@@ -2947,14 +2943,15 @@ that steering was requested."
 			 ('steer "steering requested")
 			 ('queue "prompt queued for after the running turn")
 			 (_ "prompt sent")))
-	      (if target
-		  ;; The user's activity moved elsewhere: the recorded
-		  ;; resolution no longer describes it.
-		  (unless (equal target
-				 (car-safe dsh-bridge--last-resolved-active))
-		    (setq dsh-bridge--last-resolved-active nil))
+	      (cond
+	       ((null target)
 		;; The host resolved last-active itself: record it.
 		(dsh-bridge--record-last-resolved alist))
+	       ((not (equal target
+			    (car-safe dsh-bridge--last-resolved-active)))
+		;; The user's activity moved elsewhere: the recorded
+		;; resolution no longer describes it.
+		(setq dsh-bridge--last-resolved-active nil)))
 	      ;; An attachment-only send is not a recallable
 	      ;; history entry.
 	      (unless (string-blank-p text)
