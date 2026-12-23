@@ -56,6 +56,7 @@ import {
   parseSendMode,
   pendingPrompts,
   planChangedMessage,
+  promptView,
   queueChangedMessage,
   queueCounts,
   queueCountsFromWire,
@@ -76,7 +77,7 @@ import {
   turnEndFailure,
   turnStartMessage,
   turnsSince,
-  userPrompts,
+  userPromptItems,
   withActivityTurns,
   workspaceRefsBySession,
   workspaceTitleConflict,
@@ -119,12 +120,20 @@ function workspace(id: string, title: string, sessionIds: readonly string[]): Wo
   return { id, title, path: `/${id}`, sessionIds }
 }
 
+let messageCounter = 0
+
 function message(
   role: string,
   blocks: Array<{ type: string; text?: string }>,
   source?: { kind?: string },
+  id?: string,
 ): MessageLike {
-  return source === undefined ? { role, content: blocks } : { role, content: blocks, source }
+  return {
+    id: id ?? `m${++messageCounter}`,
+    role,
+    content: blocks,
+    ...(source === undefined ? {} : { source }),
+  }
 }
 
 function titleEvent(title: string): SessionEventLike {
@@ -164,40 +173,30 @@ describe('latestAssistantText', () => {
   })
 })
 
-describe('userPrompts', () => {
-  it('returns user text blocks in order, skipping other roles', () => {
+describe('userPromptItems', () => {
+  it('pairs each committed prompt with its durable message id', () => {
     const messages = [
-      message('user', [{ type: 'text', text: 'first' }]),
-      message('assistant', [{ type: 'text', text: 'reply' }]),
-      message('user', [{ type: 'text', text: 'second' }]),
+      message('user', [{ type: 'text', text: 'first' }], { kind: 'user' }, 'p1'),
+      message('assistant', [{ type: 'text', text: 'reply' }], undefined, 'a1'),
+      message('user', [{ type: 'text', text: 'second' }], { kind: 'user' }, 'p2'),
     ]
-    expect(userPrompts(messages)).toEqual(['first', 'second'])
+    expect(userPromptItems(messages)).toEqual([
+      { id: 'p1', text: 'first' },
+      { id: 'p2', text: 'second' },
+    ])
   })
 
-  it('joins multiple text blocks with newlines and drops whitespace-only prompts', () => {
+  it('filters injected context and joins multiple text blocks', () => {
     const messages = [
-      message('user', [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]),
-      message('user', [{ type: 'text', text: '   ' }]),
+      message('user', [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }], undefined, 'p1'),
+      message('user', [{ type: 'text', text: '   ' }], undefined, 'p2'),
+      message('user', [{ type: 'text', text: 'injected' }], { kind: 'plugin' }, 'p3'),
+      message('user', [{ type: 'text', text: 'legacy' }], undefined, 'p4'),
     ]
-    expect(userPrompts(messages)).toEqual(['a\nb'])
-  })
-
-  it('returns an empty list with no messages', () => {
-    expect(userPrompts([])).toEqual([])
-  })
-
-  it('excludes injected user-role context, which is not a prompt', () => {
-    const messages = [
-      message('user', [{ type: 'text', text: 'real prompt' }], { kind: 'user' }),
-      message('user', [{ type: 'text', text: '<system-reminder>' }], { kind: 'agent-instructions' }),
-      message('user', [{ type: 'text', text: 'background job bash-11 finished' }], { kind: 'plugin' }),
-      message('user', [{ type: 'text', text: 'tool output' }], { kind: 'tool' }),
-    ]
-    expect(userPrompts(messages)).toEqual(['real prompt'])
-  })
-
-  it('keeps a user-role message that carries no source', () => {
-    expect(userPrompts([message('user', [{ type: 'text', text: 'legacy' }])])).toEqual(['legacy'])
+    expect(userPromptItems(messages)).toEqual([
+      { id: 'p1', text: 'a\nb' },
+      { id: 'p4', text: 'legacy' },
+    ])
   })
 })
 
@@ -1780,6 +1779,86 @@ describe('pendingPrompts', () => {
       { kind: 'file', name: 'a.bin', bytes: 5 },
     ])
     expect(entry?.text).toBe('look')
+  })
+})
+
+describe('promptView', () => {
+  const message = (id: string, text: string) => ({
+    id,
+    source: { kind: 'user' },
+    content: [{ type: 'text', text }],
+  })
+  const committed = [
+    { id: 'c1', text: 'oldest committed' },
+    { id: 'c2', text: 'newest committed' },
+  ]
+  const pending = pendingPrompts({
+    nextStep: [message('s1', 'steer')],
+    nextTurn: [message('q1', 'first queued'), message('q2', 'second queued')],
+  })
+
+  it('orders pending entries first, then committed prompts newest first', () => {
+    expect(promptView(committed, pending, { direction: 'older' })).toMatchObject({
+      result: 'found',
+      prompt: { id: 's1', text: 'steer', placement: 'steering' },
+      index: 0,
+      total: 5,
+      queued: 2,
+    })
+    expect(promptView(committed, pending, { id: 'c1', direction: 'older' })).toEqual({
+      result: 'at-start',
+      prompt: { id: 'c1', text: 'oldest committed' },
+      index: 4,
+      total: 5,
+      queued: 2,
+    })
+    expect(promptView(committed, pending, { id: 'c2', direction: 'newer' })).toMatchObject({
+      result: 'found',
+      prompt: { id: 'q2', text: 'second queued', placement: 'queued', position: 2 },
+      index: 2,
+    })
+  })
+
+  it('resolves the newest prompt and the at-end boundary by position', () => {
+    expect(promptView(committed, pending, { id: 's1', direction: 'newer' })).toMatchObject({
+      result: 'at-end',
+      prompt: { id: 's1' },
+      index: 0,
+    })
+    expect(promptView(committed, pending, { id: 'q1', direction: 'self' })).toMatchObject({
+      result: 'found',
+      prompt: { id: 'q1', text: 'first queued', placement: 'queued', position: 1 },
+      index: 1,
+    })
+  })
+
+  it('reports a missing id as gone and never duplicates a pending id', () => {
+    expect(promptView(committed, pending, { id: 'missing', direction: 'self' })).toEqual({
+      result: 'gone',
+      total: 5,
+      queued: 2,
+    })
+    expect(promptView([{ id: 'q1', text: 'stale committed copy' }], pending, {
+      id: 'q1',
+      direction: 'self',
+    })).toMatchObject({
+      result: 'found',
+      prompt: { id: 'q1', text: 'first queued', placement: 'queued' },
+      total: 3,
+    })
+  })
+
+  it('reports an empty history only for an id-less walk start', () => {
+    expect(promptView([], [], { direction: 'older' })).toEqual({
+      result: 'empty',
+      total: 0,
+      queued: 0,
+    })
+    expect(promptView([], [], { id: 'missing', direction: 'self' })).toEqual({
+      result: 'gone',
+      total: 0,
+      queued: 0,
+    })
   })
 })
 

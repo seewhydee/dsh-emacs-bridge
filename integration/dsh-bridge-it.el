@@ -640,6 +640,27 @@ host resumed it: the roster still lists it and a second turn completes."
             (dsh-bridge-it--parse-json raw)))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+(defun dsh-bridge-it--prompt-entries (session-id)
+  "Return SESSION-ID's visible history prompts, newest first, from /prompt."
+  (let ((entries nil)
+	(view (dsh-bridge-it--get
+	       (format "/dsh-bridge/prompt?direction=older&sessionId=%s"
+		       (url-hexify-string session-id)))))
+    (while (and view (equal (alist-get 'result view) "found"))
+      (let ((prompt (alist-get 'prompt view)))
+	(push prompt entries)
+	(if (and (numberp (alist-get 'index view))
+		 (numberp (alist-get 'total view))
+		 (= (alist-get 'index view)
+		    (1- (alist-get 'total view))))
+	    (setq view nil)
+	  (setq view
+		(dsh-bridge-it--get
+		 (format "/dsh-bridge/prompt?direction=older&sessionId=%s&id=%s"
+			 (url-hexify-string session-id)
+			 (url-hexify-string (alist-get 'id prompt))))))))
+    (nreverse entries)))
+
 (defconst dsh-bridge-it--png-1x1
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
   "Base64 of a valid 1x1 PNG the attachment store's decoder accepts.")
@@ -673,16 +694,15 @@ the tag line."
               (should (dsh-bridge-it--wait-for-turns session-id 30000))
               ;; The tag is stripped from the text the host logged (the
               ;; newline that preceded the tag line remains part of the text).
-              ;; Scope to our own prompt: /prompts also carries the injected
-              ;; context messages, and AGENTS.md itself quotes the tag syntax.
-              (let* ((result (dsh-bridge--request
-                              "GET" (dsh-bridge--path "/prompts" session-id) nil))
-                     (prompts (alist-get 'prompts (cdr result)))
+              (let* ((prompts (dsh-bridge-it--prompt-entries session-id))
                      (ours (seq-find (lambda (prompt)
-                                       (equal (string-trim prompt) "Look at this."))
+                                       (equal (string-trim
+                                               (alist-get 'text prompt))
+                                              "Look at this."))
                                      prompts)))
                 (should ours)
-                (should-not (string-match-p "<#attachment" ours)))
+                (should-not (string-match-p
+                             "<#attachment" (alist-get 'text ours))))
               ;; The image reached the mock provider as an image block.
               (let* ((requests (alist-get 'requests
                                           (dsh-bridge-it--get "/mock-llm/requests")))
@@ -1621,7 +1641,7 @@ the stream's connect, since the frames are not replayed."
 A hanging turn parks two queued prompts and one steering prompt; M-p from
 the draft reaches the prelude, C-c C-w withdraws the first queued prompt
 while keeping its text as the draft, and C-c C-t steers the second.  The
-host's /prompts response proves the exact occurrences were mutated."
+host's /prompt views prove the exact occurrences were mutated."
   (dsh-bridge-it--with-fixture
     (dsh-bridge-it--script-mock (vector (list :kind "hang")))
     (let ((session-id (dsh-bridge-it--create-session
@@ -1665,7 +1685,7 @@ host's /prompts response proves the exact occurrences were mutated."
         (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_prompt) t)))
           (dsh-bridge-prompt-withdraw))
         (should (equal (buffer-string) "first queued"))
-        (should (null dsh-bridge--prompt-history-index))
+        (should (null dsh-bridge--prompt-walk))
         (should (buffer-modified-p))
         ;; Its queue count drops; the steering count is unchanged.
         (should (equal (cdr (assoc session-id dsh-bridge--session-queue-counts))
@@ -1683,13 +1703,14 @@ host's /prompts response proves the exact occurrences were mutated."
                  (substring-no-properties (dsh-bridge--prompt-history-position)))))
       ;; The host agrees: the first queued text is gone and both survivors
       ;; are steering.
-      (let ((body (dsh-bridge-it--get
-                   (format "/dsh-bridge/prompts?sessionId=%s" session-id))))
+      (let ((items (seq-filter
+                    (lambda (item) (alist-get 'placement item))
+                    (dsh-bridge-it--prompt-entries session-id))))
         (should (equal (mapcar (lambda (item) (alist-get 'text item))
-                               (alist-get 'pending body))
+                               items)
                        '("steer me" "second queued")))
         (should (equal (mapcar (lambda (item) (alist-get 'placement item))
-                               (alist-get 'pending body))
+                               items)
                        '("steering" "steering")))))))
 
 (provide 'dsh-bridge-it)

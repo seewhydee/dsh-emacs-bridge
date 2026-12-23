@@ -50,12 +50,13 @@
 //        and goal are live-refined with the preset's planMode controller and
 //        the goals activation; observes live and cold sessions without
 //        resuming, 404 unknown, 409 subagent-owned)
-//   GET  /dsh-bridge/prompts?sessionId=           -> user prompts, newest first,
-//        plus the live agent's pending queue items in action order
-//        ({ id, placement: "queued"|"steering", text, textOnly, attachments,
-//        position? }). Pending ids are durable message ids; attachment entries
-//        carry display metadata only, never bytes. Pending is live-only: the
-//        read adds no resume of its own.
+//   GET  /dsh-bridge/prompt?sessionId=&direction=older|newer|self[&id=]
+//        -> resolve one history prompt by durable message id against the current
+//        pending-then-committed view ({ result: "found"|"at-start"|"at-end"|
+//        "gone"|"empty", prompt?: { id, text, placement?, position?, attachments? },
+//        index?, total, queued }). "older" without an id starts at the newest
+//        prompt; other directions require an id. Pending attachment entries
+//        carry display metadata only, never bytes.
 //   GET  /dsh-bridge/turns?sessionId=             -> turn-aggregated assistant
 //        replies, newest first (each turn: { turn, startedAt, endedAt?,
 //        reason?, endSeq?, failure?: { code?, message }, segments:
@@ -191,7 +192,8 @@
 //   POST /dsh-bridge/sessions/queue { sessionId, itemId, action }
 //        -> mutate one pending occurrence by durable message id: `action` is
 //        "steer" or "remove" (proxies sessionController.updateQueue; the web
-//        UI's QueueDock seam). No `edit` action: editing is withdraw-then-send.
+//        UI's QueueDock seam), returning `{ accepted, queued, steering }`.
+//        No `edit` action: editing is withdraw-then-send.
 //        400 malformed request or supplied text, 409 item no longer pending /
 //        steering unavailable / archived / subagent-owned, 501 without a
 //        session controller.
@@ -331,6 +333,7 @@ import {
   sessionPreset,
   sessionTitle,
   sessionsChangedMessage,
+  promptView,
   tokenRequestsSameOrigin,
   tokensEqual,
   toolCallForId,
@@ -340,7 +343,7 @@ import {
   turnEndFailure,
   turnStartMessage,
   turnsSince,
-  userPrompts,
+  userPromptItems,
   withActivityTurns,
   withInFlightActivity,
   workspaceRefsBySession,
@@ -2796,18 +2799,37 @@ export function apply(ctx: Context, config?: Config): void {
         return
       }
 
-      // The prompt buffer's history: the session's user prompts, newest first,
-      // plus the live agent's pending queue items in action order. The pending
-      // ids are durable message ids, so Emacs can address one exact occurrence
-      // (duplicate texts, multiple clients, or a concurrently claimed item
-      // cannot confuse it). Attachment bytes never travel here.
-      if (req.method === 'GET' && pathname === '/dsh-bridge/prompts') {
+      // Prompt-history navigation. Emacs keeps only the selected message id;
+      // the host resolves that id (or its neighbour) against the current
+      // pending and committed views and returns the one prompt's text on
+      // demand. Identity comes from durable message ids, so the view can
+      // reorder or drop entries without retargeting a walk. Attachment bytes
+      // never travel here; only pending attachment display metadata does.
+      if (req.method === 'GET' && pathname === '/dsh-bridge/prompt') {
         try {
+          const direction = url.searchParams.get('direction')
+          const id = url.searchParams.get('id')
+          if (direction !== 'older' && direction !== 'newer' && direction !== 'self') {
+            sendJson(res, 400, { error: 'direction must be "older", "newer", or "self"' })
+            return
+          }
+          if (id === '') {
+            sendJson(res, 400, { error: 'id must not be empty' })
+            return
+          }
+          if (id === null && direction !== 'older') {
+            sendJson(res, 400, { error: 'id is required unless direction is "older"' })
+            return
+          }
           const target = await resolveTarget(url.searchParams.get('sessionId') ?? undefined)
+          const view = promptView(
+            userPromptItems(target.agent.session.deriveMessages()),
+            pendingPrompts(target.agent.inbox),
+            { direction, ...(id === null ? {} : { id }) },
+          )
           sendJson(res, 200, {
             sessionId: String(target.session.id),
-            prompts: userPrompts(target.agent.session.deriveMessages()).reverse(),
-            pending: pendingPrompts(target.agent.inbox),
+            ...view,
           })
         } catch (error: unknown) {
           sendBridgeError(res, error)
@@ -2816,7 +2838,7 @@ export function apply(ctx: Context, config?: Config): void {
       }
 
       // The output buffer's turn navigation: the session's turn-aggregated
-      // assistant replies, newest first (the mirror of /prompts, grouped by
+      // assistant replies, newest first (the mirror of /prompt, grouped by
       // harness turn).  Each turn carries its committed text segments plus the
       // turn's start/end facts (including the `turn/end` event's seq as
       // `endSeq`, the anchor `POST /fork` cuts after), so Emacs can render a
@@ -3351,7 +3373,11 @@ export function apply(ctx: Context, config?: Config): void {
             itemId,
             action: { kind: action },
           })
-          sendJson(res, 200, { accepted: true })
+          const updated = ctx.agents.get(id as SessionId)
+          sendJson(res, 200, {
+            accepted: true,
+            ...(updated === undefined ? { queued: 0, steering: 0 } : queueCounts(updated.inbox)),
+          })
         } catch (error: unknown) {
           sendError(res, queueErrorStatus(error), error)
         }

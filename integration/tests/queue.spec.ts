@@ -25,6 +25,21 @@
 import { describe, it, expect, inject } from 'vitest'
 import { post, get, scriptMock, mockRequests, createSession, openSse, poll } from './util.mjs'
 
+async function promptEntries(fixture, sessionId) {
+  let query = `/dsh-bridge/prompt?direction=older&sessionId=${encodeURIComponent(sessionId)}`
+  const entries = []
+  for (;;) {
+    const { status, body } = await get(fixture, query)
+    if (status !== 200) return null
+    if (body.result === 'empty') return entries
+    if (body.result !== 'found') return null
+    entries.push(body.prompt)
+    if (body.index === body.total - 1) return entries
+    query = `/dsh-bridge/prompt?direction=older&sessionId=${encodeURIComponent(sessionId)}`
+      + `&id=${encodeURIComponent(body.prompt.id)}`
+  }
+}
+
 describe('POST /dsh-bridge/send mode', () => {
   it('rejects an unknown mode with 400 and accepts a steer', async () => {
     const fixture = inject('fixture')
@@ -91,7 +106,7 @@ describe('GET /dsh-bridge/sessions/queue', () => {
   }, 90000)
 })
 
-describe('GET /dsh-bridge/prompts pending', () => {
+describe('GET /dsh-bridge/prompt pending', () => {
   it('reports pending prompts in action order with ids and metadata', async () => {
     const fixture = inject('fixture')
     await post(fixture, '/mock-llm/reset', {})
@@ -109,26 +124,24 @@ describe('GET /dsh-bridge/prompts pending', () => {
         text: 'steer me', sessionId, mode: 'steer',
       })
 
-      const body = await poll(async () => {
-        const { status, body } = await get(
-          fixture, `/dsh-bridge/prompts?sessionId=${sessionId}`)
-        return status === 200 && body.pending?.length === 3 ? body : null
+      const pending = await poll(async () => {
+        const entries = await promptEntries(fixture, sessionId)
+        const queued = entries?.filter(item => item.placement !== undefined)
+        return queued?.length === 3 ? queued : null
       })
-      expect(body.pending.map((item) => item.text))
+      expect(pending.map((item) => item.text))
         .toEqual(['steer me', 'first queued', 'second queued'])
-      expect(body.pending.map((item) => item.placement))
+      expect(pending.map((item) => item.placement))
         .toEqual(['steering', 'queued', 'queued'])
-      expect(body.pending[0].position).toBeUndefined()
-      expect(body.pending[1].position).toBe(1)
-      expect(body.pending[2].position).toBe(2)
-      for (const item of body.pending) {
+      expect(pending[0].position).toBeUndefined()
+      expect(pending[1].position).toBe(1)
+      expect(pending[2].position).toBe(2)
+      for (const item of pending) {
         expect(typeof item.id).toBe('string')
         expect(item.id).not.toBe('')
-        expect(item.textOnly).toBe(true)
         expect(item.attachments).toEqual([])
       }
-      expect(new Set(body.pending.map((item) => item.id)).size).toBe(3)
-      expect(Array.isArray(body.prompts)).toBe(true)
+      expect(new Set(pending.map((item) => item.id)).size).toBe(3)
     } finally {
       sse.close()
     }
@@ -152,12 +165,12 @@ describe('POST /dsh-bridge/sessions/queue', () => {
       await post(fixture, '/dsh-bridge/send', { text: 'same text', sessionId })
 
       const before = await poll(async () => {
-        const { status, body } = await get(
-          fixture, `/dsh-bridge/prompts?sessionId=${sessionId}`)
-        return status === 200 && body.pending?.length === 2 ? body : null
+        const entries = await promptEntries(fixture, sessionId)
+        return entries?.filter(item => item.placement !== undefined).length === 2
+          ? entries.filter(item => item.placement !== undefined) : null
       })
-      const first = before.pending[0]
-      const second = before.pending[1]
+      const first = before[0]
+      const second = before[1]
       expect(first.text).toBe('same text')
       expect(second.text).toBe('same text')
       expect(first.id).not.toBe(second.id)
@@ -166,27 +179,28 @@ describe('POST /dsh-bridge/sessions/queue', () => {
         sessionId, itemId: first.id, action: 'remove',
       })
       expect(removed.status, JSON.stringify(removed.body)).toBe(200)
-      expect(removed.body).toEqual({ accepted: true })
+      expect(removed.body).toMatchObject({ accepted: true, queued: 1, steering: 0 })
 
       const afterRemove = await poll(async () => {
-        const { status, body } = await get(
-          fixture, `/dsh-bridge/prompts?sessionId=${sessionId}`)
-        return status === 200 && body.pending?.length === 1 ? body : null
+        const entries = await promptEntries(fixture, sessionId)
+        return entries?.filter(item => item.placement !== undefined).length === 1
+          ? entries.filter(item => item.placement !== undefined) : null
       })
-      expect(afterRemove.pending[0].id).toBe(second.id)
+      expect(afterRemove[0].id).toBe(second.id)
 
       const steered = await post(fixture, '/dsh-bridge/sessions/queue', {
         sessionId, itemId: second.id, action: 'steer',
       })
       expect(steered.status, JSON.stringify(steered.body)).toBe(200)
+      expect(steered.body).toMatchObject({ accepted: true, queued: 0, steering: 1 })
 
       const afterSteer = await poll(async () => {
-        const { status, body } = await get(
-          fixture, `/dsh-bridge/prompts?sessionId=${sessionId}`)
-        return status === 200 && body.pending?.length === 1
-          && body.pending[0].placement === 'steering' ? body : null
+        const entries = await promptEntries(fixture, sessionId)
+        const pending = entries?.filter(item => item.placement !== undefined)
+        return pending?.length === 1 && pending[0].placement === 'steering'
+          ? pending : null
       })
-      expect(afterSteer.pending[0].id).toBe(second.id)
+      expect(afterSteer[0].id).toBe(second.id)
 
       // It is parked for the next step boundary now: not steerable again.
       const steerAgain = await post(fixture, '/dsh-bridge/sessions/queue', {

@@ -28,6 +28,8 @@ export interface MessageBlockLike {
 
 /** One derived message, narrowed to the fields the bridge reads. */
 export interface MessageLike {
+  /** Durable message id; pending ids become the committed message's id. */
+  readonly id: string
   role: string
   content: readonly MessageBlockLike[]
   /** Producer of the message; only a `user` source is a human prompt. Absent on messages from older logs. */
@@ -52,20 +54,20 @@ export function latestAssistantText(messages: readonly MessageLike[]): string {
   return ''
 }
 
+/** One committed user prompt with the identity used by the history walk. */
+export interface UserPromptItem {
+  readonly id: string
+  readonly text: string
+}
+
 /**
- * The text of every user prompt, oldest first. The mirror image of
- * `latestAssistantText`: reads the derived message view, keeps `user` role
- * messages, joins their text blocks with newlines, and drops whitespace-only
- * entries. Used by the prompt-buffer history.
- *
- * Injected context (agent instructions, plugin notices, runtime snapshots)
- * also projects in the `user` role with text blocks, so the role alone does
- * not make a prompt: only `source.kind === 'user'` does, the same split
- * `queueCounts` applies to the steering inbox. A message with no source (an
- * older log) is kept.
+ * Every user prompt with its durable message id, oldest first. The text
+ * filter matches the bridge's notion of a prompt: `user` role, a `user`
+ * source when a source is present, non-blank joined text. The id lets a
+ * history walk resolve the same prompt after the list gains or loses entries.
  */
-export function userPrompts(messages: readonly MessageLike[]): string[] {
-  const prompts: string[] = []
+export function userPromptItems(messages: readonly MessageLike[]): UserPromptItem[] {
+  const prompts: UserPromptItem[] = []
   for (const message of messages) {
     if (message.role !== 'user') continue
     if (message.source !== undefined && message.source.kind !== 'user') continue
@@ -73,7 +75,8 @@ export function userPrompts(messages: readonly MessageLike[]): string[] {
       .filter(block => block.type === 'text')
       .map(block => block.text ?? '')
       .join('\n')
-    if (text.trim() !== '') prompts.push(text)
+    if (text.trim() === '') continue
+    prompts.push({ id: message.id, text })
   }
   return prompts
 }
@@ -2448,7 +2451,7 @@ export function sessionsChangedMessage(sessionId?: string): string {
  * One SSE `data:` frame announcing that a session's pending-prompt counts
  * changed (an inbox splice: insert, claim, remove, edit, or clear). Counts
  * only — prompt text and attachment details never travel on SSE; the prompt
- * buffer fetches them through `GET /prompts` when it needs them. A same-count
+ * buffer fetches them through `GET /prompt` when it needs them. A same-count
  * change still emits, because the pending list itself may have changed (an
  * edit, or one item replaced by another).
  */
@@ -2973,7 +2976,7 @@ export interface PendingPromptAttachment {
   readonly bytes?: number
 }
 
-/** One pending prompt as `GET /prompts` reports it to the history walk. */
+/** One pending prompt as `GET /prompt` reports it to the history walk. */
 export interface PendingPrompt {
   /** Durable message id, shared with the committed `user/message` once claimed. */
   readonly id: string
@@ -3011,7 +3014,7 @@ export function queueCounts(inbox: {
   }
 }
 
-/** One pending message's text: text blocks joined with newlines, matching {@link userPrompts}. */
+/** One pending message's text: text blocks joined with newlines, matching {@link userPromptItems}. */
 function pendingPromptText(content: readonly PendingContentBlockLike[]): string {
   return content
     .filter(block => block.type === 'text')
@@ -3078,6 +3081,93 @@ export function pendingPrompts(inbox: {
     pending.push({ ...pendingPrompt(message, 'queued'), position })
   }
   return pending
+}
+
+/** One prompt as a history view reports it; text is never cached by Emacs. */
+export interface PromptEntry {
+  readonly id: string
+  readonly text: string
+  readonly placement?: PendingPrompt['placement']
+  readonly position?: number
+  readonly attachments?: readonly PendingPromptAttachment[]
+}
+
+/** Which prompt a history walk asks the host to resolve. */
+export type PromptDirection = 'older' | 'newer' | 'self'
+
+/**
+ * The outcome of resolving a prompt history view. `at-start` and `at-end`
+ * mean the named current prompt still exists but there is no prompt further
+ * in that direction; `gone` means the named id is no longer in the view.
+ */
+export type PromptViewResult = 'found' | 'at-start' | 'at-end' | 'gone' | 'empty'
+
+/** One resolved history view: the target (or current) prompt and its place. */
+export interface PromptView {
+  readonly result: PromptViewResult
+  readonly prompt?: PromptEntry
+  /** Zero-based position in pending-then-committed order. */
+  readonly index?: number
+  readonly total: number
+  /** Queued prompts in the same pending view, for the history badge. */
+  readonly queued: number
+}
+
+/**
+ * Resolve a prompt-history view from the session's committed prompts (oldest
+ * first) and live pending queue. Pending entries come first in action order,
+ * then committed prompts newest first; a pending id shadows its committed
+ * copy. The caller names the current id and direction, so ordering changes
+ * never retarget the walk, and no prompt text is kept client-side.
+ *
+ * Without an id, only `older` is meaningful: it selects the newest prompt to
+ * begin a walk. An id that is not in the current view resolves to `gone`.
+ */
+export function promptView(
+  committed: readonly UserPromptItem[],
+  pending: readonly PendingPrompt[],
+  query: { readonly id?: string; readonly direction: PromptDirection },
+): PromptView {
+  const pendingIds = new Set(pending.map(entry => entry.id))
+  const entries: PromptEntry[] = [
+    ...pending.map(entry => ({
+      id: entry.id,
+      text: entry.text,
+      placement: entry.placement,
+      ...(entry.position === undefined ? {} : { position: entry.position }),
+      attachments: entry.attachments,
+    })),
+    ...[...committed].reverse()
+      .filter(entry => !pendingIds.has(entry.id))
+      .map(entry => ({ id: entry.id, text: entry.text })),
+  ]
+  const total = entries.length
+  const queued = pending.filter(entry => entry.placement === 'queued').length
+  const viewAt = (index: number, result: PromptViewResult): PromptView => ({
+    result,
+    prompt: entries[index],
+    index,
+    total,
+    queued,
+  })
+
+  if (query.id === undefined) {
+    if (total === 0) return { result: 'empty', total, queued }
+    return query.direction === 'older'
+      ? viewAt(0, 'found')
+      : { result: 'gone', total, queued }
+  }
+  const index = entries.findIndex(entry => entry.id === query.id)
+  if (index === -1) return { result: 'gone', total, queued }
+  if (query.direction === 'self') return viewAt(index, 'found')
+  if (query.direction === 'older') {
+    return index === total - 1
+      ? viewAt(index, 'at-start')
+      : viewAt(index + 1, 'found')
+  }
+  return index === 0
+    ? viewAt(index, 'at-end')
+    : viewAt(index - 1, 'found')
 }
 
 /**

@@ -502,11 +502,12 @@ a separate, implemented feature.
   host-side and invisible in Emacs; there is no way to retract, edit, or
   steer it.
 - **Shape** — the prompt history is the queue surface, not a new buffer.
-  `GET /prompts` carries the live agent's pending items (action order:
-  steering first, then queued FIFO) alongside the committed prompts, each
-  with its durable message id, placement, text, `textOnly`, and attachment
-  metadata. The DSH-Prompt walk prepends that prelude; the header marks the
-  current entry `queued`/`steering` and shows the session's cached totals.
+  `GET /prompt` resolves one prompt by durable message id (or its neighbour)
+  against the live agent's pending items (action order: steering first, then
+  queued FIFO) plus committed prompts, returning only that prompt's text and
+  metadata. Emacs stores no prompt list or text cache: a walk holds its
+  selected id, and navigation fetches the next view. The header marks a
+  pending entry `queued`/`steering` and shows the session's cached totals.
   `C-c C-t` steers the shown queued item; `C-c C-w` withdraws a pending
   item and keeps its text as a draft, so withdraw → edit → send is the
   editing path. `C-c C-c` refuses to send a second copy while a pending
@@ -569,7 +570,7 @@ candidates above.
 
 ### 7. Transcript buffer
 
-A continuous, read-only rendering of a whole session (`/prompts` + `/turns`
+A continuous, read-only rendering of a whole session (`/prompt` + `/turns`
 already carry the data), with turn separators and the existing follow/refresh
 machinery. This is the natural home for the turn actions below; no new host
 seam required.
