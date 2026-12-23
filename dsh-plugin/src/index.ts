@@ -506,60 +506,32 @@ interface SessionReadHandleLike {
   close(): Promise<void>
 }
 
-/** Minimal face of one persisted projection-cache snapshot. */
+/** Minimal face of one projection snapshot (live read or persisted cache). */
 interface ProjectionSnapshotLike {
   asOfSeq: number
   values: Readonly<Record<string, unknown>>
 }
 
 /**
- * Minimal face of the optional `sessionProjectionCache` service, the
- * compatibility release's zero-I/O cold read. Read via `ctx.get` — a profile
- * without the cache simply yields undefined and the bridge falls back to a
- * read-handle log fold for cold titles.
- *
- * Both faces are optional because the 0.3.0 generation moved this read to
- * `sessionProjections.getProjectionsFromCache` and removed the cache's read
- * facades: a host that lacks one is not a fault, it leaves that arm to the
- * registry or to the log fold.
- *
- * The zero-I/O listing face takes the header alone as the identity witness
- * (format version, creation time, cwd, and the seeded flag — not the exact
- * inherited prefix length, which is Session state) and serves seeded (forked)
- * lifecycles as well as unseeded ones. The optional second argument narrows
- * the viewed projection keys; `coldSessionTitle` asks for `title` only.
- *
- * `cachedPredecessorTitle` is the transitional face for a stored checkpoint
- * written under an older Session format generation (the harness bumps the
- * format and retains old replay inputs): `cachedSnapshot` demands an exact
- * generation match, so it rejects those records, while this face serves the
- * stale-but-genuine title the harness's own list also shows. It is optional —
- * a harness face without it (or an API drift) degrades to the log fold rather
- * than failing the listing.
- */
-interface ProjectionCacheService {
-  cachedSnapshot?(
-    meta: SessionHeader,
-    keys?: readonly string[],
-  ): ProjectionSnapshotLike | undefined
-  cachedPredecessorTitle?(meta: SessionHeader): ProjectionSnapshotLike | undefined
-}
-
-/**
  * Minimal face of the optional `sessionProjections` registry (the live change
- * feed + snapshot read). Read via `ctx.get`; a profile without the registry
+ * feed + projection read). Read via `ctx.get`; a profile without the registry
  * simply yields undefined and the bridge serves no context frames.
  */
 interface SessionProjectionRegistryService {
   onChanged(listener: (session: Session, key: string, value: unknown, seq: number) => void): () => void
-  snapshot(session: Session, keys?: readonly string[]): ProjectionSnapshotLike
+  getProjections(session: Session, keys?: readonly string[]): ProjectionSnapshotLike
   /**
-   * The 0.3.0 generation's zero-I/O stored read, which replaced the projection
-   * cache's read facades. `acceptLowerFormatVersion` also serves a record
-   * written under a lower Session format version than the header's. Absent on
-   * the compatibility release, where the cache faces above answer instead.
+   * The zero-I/O stored read (both supported generations serve it).
+   * `getProjectionsFromCache` takes the header alone as the identity witness
+   * (format version, creation time, cwd, and the seeded flag — not the exact
+   * inherited prefix length, which is Session state) and serves seeded (forked)
+   * lifecycles as well as unseeded ones. The optional second argument narrows
+   * the viewed projection keys; `coldSessionTitle` asks for `title` only.
+   * `acceptLowerFormatVersion` also serves a record written under a lower
+   * Session format version than the header's (the harness bumps the format and
+   * retains old replay inputs), which is what the harness's own list shows.
    */
-  getProjectionsFromCache?(
+  getProjectionsFromCache(
     header: SessionHeader,
     keys?: readonly string[],
     options?: { acceptLowerFormatVersion?: boolean },
@@ -619,28 +591,6 @@ interface WorkspaceEntityService {
 interface AgentDefaultModelService {
   currentSelection(): ModelSelection
 }
-
-/**
- * Minimal face of the selection ref `installModelSelection` accepted as its
- * second argument before DSH 0.2.2-alpha.2. Hosts from that release own the
- * selection on the Agent (`agent.model`) and declare a one-parameter install,
- * so the ref is passed positionally only for the older hosts this package's
- * peer range still admits.
- */
-interface ModelSelectionRefLike {
-  get current(): ModelSelection | undefined
-  assembled: ModelSelection | undefined
-}
-
-/**
- * `installModelSelection` across host generations: hosts before DSH
- * 0.2.2-alpha.2 need the selection ref to apply a durable pick, while newer
- * hosts record the pick on the Agent and ignore the extra argument. The cast
- * is the seam that keeps one call site working on both.
- */
-type InstallModelSelection = (agentCtx: Context, selection?: ModelSelectionRefLike) => () => void
-
-const installSelection = installModelSelection as InstallModelSelection
 
 /**
  * Minimal face of one agent's preset-isolate `planMode` controller, as read
@@ -1279,7 +1229,7 @@ export function apply(ctx: Context, config?: Config): void {
   /** Read the session's live context occupancy from the projection registry, or undefined when unknown. */
   function readContextPressure(session: Session): { usedTokens: number; contextWindow: number } | undefined {
     const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
-    return contextOccupancy(registry?.snapshot(session).values.contextPressure)
+    return contextOccupancy(registry?.getProjections(session).values.contextPressure)
   }
 
   /**
@@ -1315,7 +1265,7 @@ export function apply(ctx: Context, config?: Config): void {
    */
   function sessionCwd(session: Session): string | null {
     const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
-    const values = registry?.snapshot(session, ['workingDirectory']).values
+    const values = registry?.getProjections(session, ['workingDirectory']).values
     if (values !== undefined && Object.hasOwn(values, 'workingDirectory')) {
       const value = values.workingDirectory
       return typeof value === 'string' && value !== '' ? value : null
@@ -1358,42 +1308,16 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   /**
-   * The selection ref handed to hosts before DSH 0.2.2-alpha.2, which apply it
-   * as the agent's step selection. Its tiers mirror the session controller's
-   * old ref: read LIVE from the durable `modelSelection` projection's wire view
-   * (`next` is the pending pick, else the last used route) so a mid-session
-   * switch (the `model/selection` event `session/selectModel` appends) takes
-   * effect on the agent's next step; otherwise the install-time default. A
-   * profile without the projection registry serves the static default
-   * snapshot. Newer hosts drive the same pick through `agent.model` and never
-   * read this ref, but the install call still passes it.
-   *
-   * The wire view, not the registry's deprecated internal `stateOf`, is the
-   * supported read face.
-   */
-  function bridgeSelectionRef(agent: Agent, fallback: ModelSelection): ModelSelectionRefLike {
-    return {
-      get current(): ModelSelection | undefined {
-        const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
-        const view = registry?.snapshot(agent.session, ['modelSelection']).values.modelSelection as
-          { next?: ModelSelection | null } | undefined
-        return view?.next ?? fallback
-      },
-      assembled: undefined,
-    }
-  }
-
-  /**
-   * Compose an agent for resume/create: the install-time default selection as
-   * the ref's fallback tier (the live tiers ride the durable projection), then
-   * selection-install-then-preset-mount, matching the gateway's
-   * `composeAgent` ordering. For a resumed cold session the preset is resolved
-   * from its log; for a created session it is the deployment default.
+   * Compose an agent for resume/create: install the model-selection overlay,
+   * then mount the preset, matching the gateway's `composeAgent` ordering. For
+   * a resumed cold session the preset is resolved from its log; for a created
+   * session it is the deployment default.
    *
    * The setup callback follows the harness `AgentSetup` contract exactly:
-   * `(agentCtx, agent)`. Read the agent from the second argument — the scoped
-   * context does not expose an `agent` service, so `agentCtx.agent` throws
-   * "cannot get property \"agent\" without inject".
+   * `(agentCtx, agent)`. This compose step needs only the scoped context; a
+   * future step that needs the Agent reads it from the second argument — the
+   * scoped context does not expose an `agent` service, so `agentCtx.agent`
+   * throws "cannot get property \"agent\" without inject".
    */
   async function composeBridgeAgent(presetId: string | undefined): Promise<{
     agentOptions: AgentOptions
@@ -1410,7 +1334,7 @@ export function apply(ctx: Context, config?: Config): void {
       return {
         agentOptions,
         setup: (agentCtx: Context, agent: Agent) => {
-          installSelection(agent.ctx, bridgeSelectionRef(agent, selection))
+          installModelSelection(agentCtx)
           return Promise.resolve()
         },
       }
@@ -1420,7 +1344,7 @@ export function apply(ctx: Context, config?: Config): void {
       agentOptions,
       agentPreset: resolvedId,
       setup: async (agentCtx: Context, agent: Agent) => {
-        installSelection(agent.ctx, bridgeSelectionRef(agent, selection))
+        installModelSelection(agentCtx)
         await presets.mount(agentCtx, resolvedId)
       },
     }
@@ -1567,7 +1491,7 @@ export function apply(ctx: Context, config?: Config): void {
     const llm = ctx.get('llm') as LlmServiceLike | undefined
     if (llm === undefined) return false
     const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
-    const view = registry?.snapshot(target.session).values.modelSelection as
+    const view = registry?.getProjections(target.session).values.modelSelection as
       { lastUsed?: unknown; next?: unknown } | undefined
     const selection = ((view?.next ?? view?.lastUsed)
       ?? (ctx.get('agentDefaultModel') as AgentDefaultModelService | undefined)?.currentSelection()
@@ -1942,13 +1866,11 @@ export function apply(ctx: Context, config?: Config): void {
    * it holds a non-empty one; otherwise read the log through a read handle and
    * fold `session/title` events directly.
    *
-   * Each generation's zero-I/O faces are consulted in the harness's own order:
-   * the exact-generation block first, then the predecessor-generation title
-   * for a checkpoint that predates the current Session format. Without that
-   * second face a harness format bump rejects every pre-bump record and
-   * silently turns a zero-I/O listing into a whole-log fold per session. The
-   * 0.3.0 generation reads both through `sessionProjections`; the compatibility
-   * release reads them from `sessionProjectionCache`.
+   * The zero-I/O faces are consulted in the harness's own order: the
+   * exact-generation block first, then the predecessor-generation title for a
+   * checkpoint that predates the current Session format. Without that second
+   * face a harness format bump rejects every pre-bump record and silently turns
+   * a zero-I/O listing into a whole-log fold per session.
    *
    * A cached null title, or a missing block, is deliberately not authoritative:
    * the checkpoint is write-behind and can lag the log, so a `session/title`
@@ -1962,15 +1884,12 @@ export function apply(ctx: Context, config?: Config): void {
    */
   async function coldSessionTitle(
     registry: SessionProjectionRegistryService | undefined,
-    cache: ProjectionCacheService | undefined,
     persistence: SessionPersistenceService,
     header: SessionHeader,
   ): Promise<string | null> {
     try {
-      const block = registry?.getProjectionsFromCache?.(header, ['title'])
-        ?? registry?.getProjectionsFromCache?.(header, ['title'], { acceptLowerFormatVersion: true })
-        ?? cache?.cachedSnapshot?.(header, ['title'])
-        ?? cache?.cachedPredecessorTitle?.(header)
+      const block = registry?.getProjectionsFromCache(header, ['title'])
+        ?? registry?.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })
       const title = cachedTitleValue(block)
       if (title !== undefined) return title
     } catch {
@@ -1991,7 +1910,6 @@ export function apply(ctx: Context, config?: Config): void {
   /** Merge live sessions with persisted headers via the pure merge logic. */
   async function listSessions(): Promise<SessionRow[]> {
     const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
-    const cache = ctx.get('sessionProjectionCache') as ProjectionCacheService | undefined
     // Persistence listing is auxiliary to the live view; a backend failure must
     // not hide the sessions that are actually running now. Title folding is a
     // separate, per-row fail-soft step so one bad lookup cannot hide a row.
@@ -2008,7 +1926,7 @@ export function apply(ctx: Context, config?: Config): void {
       origin: header.origin,
       title: isHiddenSession(header.origin)
         ? null
-        : await coldSessionTitle(registry, cache, sessionPersistence, header),
+        : await coldSessionTitle(registry, sessionPersistence, header),
     })))
     const rows = mergeSessionRows(targetableSessions(), persisted)
     const workspaceRegistry = ctx.get('workspaceRegistry') as WorkspaceRegistryService | undefined
@@ -2270,7 +2188,7 @@ export function apply(ctx: Context, config?: Config): void {
         throw new BridgeError(409, `session ${id} is owned by a subagent`)
       }
       const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
-      const values = registry?.snapshot(live).values
+      const values = registry?.getProjections(live).values
       const observation: SessionObservationLike = {
         source: 'live',
         header: live.header,
@@ -3004,7 +2922,7 @@ export function apply(ctx: Context, config?: Config): void {
           }
           const catalog = result.value as { default?: unknown } & Record<string, unknown>
           const registry = ctx.get('sessionProjections') as SessionProjectionRegistryService | undefined
-          const view = registry?.snapshot(target.session).values.modelSelection as
+          const view = registry?.getProjections(target.session).values.modelSelection as
             { lastUsed?: unknown; next?: unknown } | undefined
           sendJson(res, 200, { ...catalog, current: currentModelSelection(catalog.default, view) })
         } catch (error: unknown) {

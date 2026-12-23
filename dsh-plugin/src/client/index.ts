@@ -106,6 +106,11 @@ interface UiSessionStatusLike {
  * service stays optional: a profile that mounts no status plugin must not
  * fault this plugin, it just leaves Emacs-side dismissals to the user closing
  * the panel.
+ *
+ * The dotted associated-service key is the release floor's spelling
+ * (`0.3.0-rc.4`); `0.4.0-alpha.1` renames it to `uiSession:sessionStatus` but
+ * still normalizes the dotted key on `ctx.get` / `ctx.inject` for now. Keep
+ * the dotted spelling until the floor moves, then switch to the colon form.
  */
 interface SessionStatusLike {
   getSnapshot(): ReadonlyMap<string, UiSessionStatusLike>

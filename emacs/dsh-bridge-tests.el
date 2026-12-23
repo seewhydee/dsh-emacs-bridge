@@ -293,6 +293,29 @@ instead of leaving the callback to never run."
          (setq seen (list url-status body status))))
       (should (equal seen (list '(:error "request not handled") nil nil))))))
 
+(ert-deftest dsh-bridge-http-disables-keepalive ()
+  "Both HTTP paths disable url.el's connection reuse for loopback requests.
+Emacs 31.1's dead-pool cleanup signals from a process sentinel when a
+closed pooled socket is reaped while `url-http-attempt-keepalives' is on."
+  (let (seen)
+    (cl-letf (((symbol-function 'url-retrieve-synchronously)
+               (lambda (&rest _)
+                 (setq seen url-http-attempt-keepalives)
+                 (dsh-bridge-test--mock-response 200 "{}")))
+              ((symbol-function 'dsh-bridge--ensure-plugin) #'ignore)
+              ((symbol-function 'dsh-bridge-notifications-start) #'ignore))
+      (dsh-bridge--http "GET" "/x" nil)
+      (should (eq seen nil))))
+  (let (seen)
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (&rest _)
+                 (setq seen url-http-attempt-keepalives)
+                 (generate-new-buffer " *dsh-bridge-test-http*")))
+              ((symbol-function 'dsh-bridge--ensure-plugin) #'ignore)
+              ((symbol-function 'dsh-bridge-notifications-start) #'ignore))
+      (dsh-bridge--http-async "GET" "/x" nil (lambda (&rest _)))
+      (should (eq seen nil)))))
+
 (ert-deftest dsh-bridge-http-async-401-clears-status-cache ()
   "A 401/404 response clears the cached bridge status on the async path too."
   (let ((dsh-bridge--bridge-status-cache 'running) (seen nil))

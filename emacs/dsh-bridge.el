@@ -71,6 +71,13 @@
 (require 'button)
 (require 'help-mode)
 
+;; Loopback requests do not need keep-alive, and Emacs 31.1's
+;; `url-http-find-free-connection' calls `url-http-idle-sentinel' with a nil
+;; event when it reaps a closed pooled socket; the sentinel's `string-trim'
+;; then signals inside a process handler (fatal in batch). Declared here so
+;; the request helpers can bind it before `url-http' is loaded.
+(defvar url-http-attempt-keepalives)
+
 ;;; Common utility functions/variables
 
 (defconst dsh-bridge-version "0.22.0"
@@ -860,7 +867,8 @@ parsed."
   (require 'url)
   (let ((buf nil)
 	(response nil)
-	(gc-dead-buffers (symbol-function 'url-gc-dead-buffers)))
+	(gc-dead-buffers (symbol-function 'url-gc-dead-buffers))
+	(url-http-attempt-keepalives nil))
     ;; The function cell is bound, not the dead-buffer list: the response is
     ;; pushed onto that list after the request starts, so clearing the list
     ;; would not protect it.
@@ -1672,7 +1680,8 @@ uncalled; there is no client-side deadline."
   (let ((url-request-method method)
 	(url-request-data
 	 (and payload (encode-coding-string (json-encode payload) 'utf-8)))
-	(url-request-extra-headers (dsh-bridge--extra-headers payload)))
+	(url-request-extra-headers (dsh-bridge--extra-headers payload))
+	(url-http-attempt-keepalives nil))
     (let ((started
 	   (condition-case e
 	       (url-retrieve

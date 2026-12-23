@@ -40,14 +40,36 @@ below names the condition that retires it. When the target moves, audit this
 list against the new release before adding anything (AGENTS.md records the
 protocol).
 
-**Target:** `dsh-v0.2.3-alpha.4` (`da0d9842537f4ce472691d53ad9467eaa5a0b0a8`,
-released 2026-12-05), checked out and built in `../deepseek-harness-release`.
-`master` is verified alongside it at version `0.3.0-rc.4`
-(`9e7a0955611d0ce6ad198b8b750cbb90ee1d120b`, 2026-12-17).
+**Target:** `dsh-v0.3.0-rc.4` (`22a53e17f6b4c38096bfa655da76c46f2f9887b3`,
+released 2026-12-17), checked out and built in `../deepseek-harness-release`.
+`master` is verified alongside it at version `0.4.0-alpha.1`
+(`c6539ebc8944965a06ebcc78df817f79feaea9fb`, 2026-12-23; not yet tagged).
 
 | Accommodation | Why it exists | Retire when |
 |---|---|---|
-| The cold-session title read (`coldSessionTitle` in `index.ts`) asks `sessionProjections.getProjectionsFromCache(header, ['title'])`, then the same face with `acceptLowerFormatVersion: true`, and only then the projection cache's `cachedSnapshot` / `cachedPredecessorTitle`; every face is optional. | `0.3.0-alpha.1` removed the projection cache's read facades and moved the zero-I/O stored read to the registry (still the case in `0.3.0-rc.4`); `0.2.3-alpha.4` has no registry face and still serves the cache faces. Without the registry arm a cold listing on master falls through to a whole-log fold per session — the `cold-sessions` predecessor-title spec fails there. | The target release serves `getProjectionsFromCache`. Then delete the cache faces and their optional-ness. |
+| The browser half injects and reads `uiSession.sessionStatus` (the dotted associated-service key). | `0.3.0-rc.4` registers the dotted key; `0.4.0-alpha.1` renames associated keys to `uiSession:sessionStatus` but still normalizes dotted keys on `ctx.get` / `ctx.inject` through a temporary compatibility layer. | The target release registers `uiSession:sessionStatus`. Then switch to the colon spelling and delete the dotted-key note in `src/client/index.ts`. |
+
+Retired when the floor moved from `dsh-v0.2.3-alpha.4` to `dsh-v0.3.0-rc.4`
+(the old row's "Retire when" condition was met; the release generation now
+serves what the previous master did):
+
+- The cold-session title read (`coldSessionTitle` in `index.ts`) asks only
+  `sessionProjections.getProjectionsFromCache`: the exact-generation block,
+  then the same face with `acceptLowerFormatVersion: true`. The
+  `sessionProjectionCache` service read and its optional `cachedSnapshot` /
+  `cachedPredecessorTitle` faces are gone; both supported hosts serve the
+  registry face.
+- The model-selection install passes only the agent context to
+  `installModelSelection`. The pre-0.2.2 selection-ref shim, its
+  `ModelSelectionRefLike` interface, and its cast are gone: both supported
+  hosts own the selection on the Agent. The setup callbacks now pass
+  `agentCtx` (the scoped setup context) as the harness itself does.
+- Live projection reads use `sessionProjections.getProjections`; the
+  deprecated `snapshot` alias is no longer read.
+- `engines.dsh` and the `@deepseek-ai/dsh-*` peers drop the 0.2 line, the
+  cordis / schemastery peers cover only the two supported host generations'
+  versions, and the dev dependencies move from the 0.2.2 line to the
+  published `0.3.0-rc.4` packages (cordis 4.2.1, schemastery 3.20.1).
 
 Retired when the floor moved from `dsh-v0.2.2-rc.5` to `dsh-v0.2.3-alpha.4`
 (each old row's "Retire when" condition was met; the release generation now
@@ -72,16 +94,15 @@ carries what the previous master did):
 No other release-specific accommodations are in the tree. The
 connection-auth route field, in-process RPC, client slot shape, settings op
 type, and client module-table wrapper were re-audited against
-`0.2.3-alpha.4` and `0.3.0-rc.4`: they use APIs both generations have, or
+`0.3.0-rc.4` and `0.4.0-alpha.1`: they use APIs both generations have, or
 fields they ignore. The master delta spans the harness's
 `docs/upgrade-guide/` directories `v0.2.3-alpha.4/` through
-`v0.3.0-rc.3/`, and each item was checked against the surfaces the bridge
+`v0.4.0-alpha.1/`, and each item was checked against the surfaces the bridge
 uses. The `v0.2.3-alpha.4/` items were checked when the floor moved there:
 
 - `session-state-map` and `projection-cache-cached-snapshot-options` — the
-  cold-title read above. `snapshot` is deprecated on master but still
-  forwards to `getProjections`, so one `snapshot` face serves both
-  generations.
+  cold-title read's cache-face accommodation, retired with the floor move
+  above; both supported hosts now serve `getProjectionsFromCache`.
 - `session-projection-publication` — the `onChanged` feed now publishes once
   per driven event and once for a unit's first comparison; the bridge's frames
   are idempotent or deduped (plan by serialized value), so it needs no arm.
@@ -137,6 +158,40 @@ bridge's surfaces:
   `host` field are ignored. The integration working-directory and workspace
   specs pass.
 
+The `v0.3.0-rc.4/` and `v0.4.0-alpha.1/` items checked against the bridge's
+surfaces:
+
+- `agent-factory-start` — the bridge creates only empty sessions
+  (`ctx.agents.create` with `sessionId` and header metadata; no seed,
+  inherited history, or `parentSource`) and resumes persisted ones through
+  `ctx.agents.resume({ resumeSessionId, ... })`; both registry methods remain,
+  and the bridge registers no factory.
+- `agent-request-finish-event` — skipped: the bridge reads
+  `agent/assistant-stream` for live activity, never `agent/request-error`.
+- `compaction-basic-retain-keys`, `compaction-summary-output-room` — skipped:
+  the bridge configures no compaction and reads only compaction/summary
+  events and surface structure, never the checkpoint text or the retired keys.
+- `session-persistence-deletion-members` — skipped: the bridge consumes
+  `SessionPersistence` reads and never subclasses the backend.
+- `credentials-required-at-startup`, `ssh-connect-timeout`, `cua-*`,
+  `forge-worktree-split`, `subagent-results`, `tool-registry-selector` —
+  skipped: none of their surfaces is used.
+- `session-directory-readers` — skipped by the client code; its removed
+  `@deepseek-ai/dsh-api-session-controller/client/directories` entry was
+  dropped from the replicated `INLINE_SAFE` preset. The bridge never imported
+  that module, so the replica also remains valid for `0.3.0-rc.4`.
+- `auxiliary-models` — skipped: the bridge reads titles from the persisted
+  projection/log fold and renames through `sessionTitle.rename`, consumes no
+  title-model provider hooks, and proxies the model catalog verbatim.
+- `cordis-associate-colon` — the client half's dotted
+  `uiSession.sessionStatus` key is the release floor's spelling (see the
+  accommodation table); the newer runtime normalizes it, and the bridge uses
+  no other associated service key. Its `remote.*` and
+  `connection.authentication` forms do not appear in the bridge.
+- `new-file-preview-removal`, `pi-ai-1-11-model-catalog` — skipped: the
+  browser half has no sidebar preview configuration, and model ids are
+  proxied verbatim.
+
 The client half tracks the harness's browser generation: the shell and its
 bundles run on React 19, so the client dev dependencies are React 19 and
 `@types/react` 19 (host code does not import React), and both supported
@@ -148,14 +203,16 @@ package-root imports. The replicated client build preset follows the harness
 preset (a `<row>/client` import leaves the module table rather than being
 inlined); `0.3.0-alpha.1` added
 `@deepseek-ai/dsh-session-reference/grammar` to `INLINE_SAFE` and the replica
-carries it; the `INLINE_SAFE` replica remains byte-identical at `0.3.0-rc.4`.
+carries it. The replica matches `0.4.0-alpha.1`, which removed the
+`@deepseek-ai/dsh-api-session-controller/client/directories` entry from
+`INLINE_SAFE`; the bridge imports none of that dropped module.
 The `side` session origin is filtered from the roster and the
 default-target fallback like a subagent child, while an explicit id still
 resolves (a side conversation has no parent ownership). The host's
 plugin-compatibility gate reads `engines.dsh`, else the `@deepseek-ai/dsh-*`
 peers, with prereleases participating; the declared
-`^0.2.3-alpha.4 || ^0.3.0-rc.4` accepts both supported lines, where the
-previous `^0.2.2-rc.5` caret refused master's minor line.
+`^0.3.0-rc.4 || ^0.4.0-alpha.1` accepts both supported lines, where the
+previous `^0.2.3-alpha.4 || ^0.3.0-rc.4` range refused master's 0.4 line.
 
 The `engines.dsh` range is the declared install floor, not a tested matrix;
 the peer ranges declare module-resolution needs and carry the same two lines.
@@ -166,9 +223,9 @@ the integration suite against each checkout (`make integration-test` with
 `DSH_BRIDGE_DSH_COMMAND` and `DSH_BRIDGE_FIXTURE_CWD` pointing at it; see
 `integration/README.md`).
 
-Last verified 2026-12-18: `0.2.3-alpha.4` and `0.3.0-rc.4` both green —
+Last verified 2026-12-23: `0.3.0-rc.4` and `0.4.0-alpha.1` both green —
 integration Vitest 87/87 and the batch ERT 22/22 against each, `make build &&
-make test` (Vitest 509/509, ERT 761/761), and a host/client typecheck against
+make test` (Vitest 510/510, ERT 761/761), and a host/client typecheck against
 both trees' declarations. The packed-tarball profile install was not re-run in
 that pass (the `dsh-session-store` peer is now required and statically
 imported, so the acceptance walk's `dsh plugin add` on a clean profile is the
@@ -423,23 +480,22 @@ and keeps reasoning off SSE.
 Ordered by recommended sequence, but out-of-sequence implementation is
 acceptable based on user needs. Harness seams (including the
 `agent/assistant-stream` publication) are verified against the compatibility
-target and master (see above); the peer floor remains `^0.2.0-rc.1`, widened
-to a union with `^0.3.0-rc.4` for the master generation, while the dev
-dependencies are set to `^0.2.2-rc.2` and the matching vendor set (cordis
-4.1.0, schemastery 3.19.0). The two ranges are deliberately not in lockstep —
-the peers are the compatibility floor, the dev dependencies the verified build
-target.
-The model-selection install seam spans two host generations: before
-0.2.2-alpha.2 the bridge passes its selection ref, and from that release
-the Agent owns the selection and ignores the extra argument. Subagent
+target and master (see above); the peer floor is `^0.3.0-rc.4`, widened to a
+union with `^0.4.0-alpha.1` for the master generation, while the dev
+dependencies are pinned to the published `0.3.0-rc.4` packages and the
+matching vendor set (cordis 4.2.1, schemastery 3.20.1). The two ranges are
+deliberately not in lockstep — the peers are the compatibility floor, the dev
+dependencies the verified build target.
+The model-selection install calls `installModelSelection(agentCtx)` alone;
+the Agent owns the selection in both supported generations. Subagent
 targetability is classified only by the Session header's
 `origin: 'subagent'`; the host no longer exposes runtime parent
 ownership, and a historical fork's `parentSession` is not a subagent
 relation.
 
-Note: a caret locks the minor, so `^0.2.0-rc.1` alone is
-`>=0.2.0-rc.1 <0.3.0` and admits every 0.2 prerelease while refusing the next
-minor line — which is why the master-generation bump adds `|| ^0.3.0-rc.4`
+Note: a caret locks the minor, so `^0.3.0-rc.4` alone is
+`>=0.3.0-rc.4 <0.4.0` and admits every 0.3 prerelease while refusing the next
+minor line — which is why the master-generation bump adds `|| ^0.4.0-alpha.1`
 to the DSH peers and to `engines.dsh`. The harness does not warn about a
 mismatch: `evaluatePluginCompatibility` reads `engines.dsh` alone when the
 manifest declares it (the DSH peers are then ignored), and otherwise makes

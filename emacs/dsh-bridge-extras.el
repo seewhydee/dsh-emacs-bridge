@@ -1226,6 +1226,7 @@ the route."
   (let* ((url-request-method "POST")
          (url-request-data (encode-coding-string (json-encode payload) 'utf-8))
          (url-request-extra-headers (dsh-bridge--extra-headers payload))
+         (url-http-attempt-keepalives nil)
          (settled nil)
          (timer nil)
          (process nil)
