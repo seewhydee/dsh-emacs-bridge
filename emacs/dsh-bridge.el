@@ -116,6 +116,12 @@ INITIAL, if non-nil, is the initial input."
   "Return the first alist in ALISTS with `id' equal to ID."
   (seq-find (lambda (s) (equal (alist-get 'id s) id)) alists))
 
+(defun dsh-bridge--get-buffers (mode)
+  "Return a list of buffers with major mode derived from MODE."
+  (seq-filter (lambda (buffer)
+		(with-current-buffer buffer (derived-mode-p mode)))
+	      (buffer-list)))
+
 ;;; Customize options
 
 (defgroup dsh-bridge nil
@@ -2376,11 +2382,11 @@ for the new workspace."
 
 ;;; Prompt history
 
-;; The prompt history functionality is tied to DSH-Prompt buffers, for
-;; which the buffer-local variable `dsh-bridge--prompt-session' tracks
-;; the DSH session.  The host owns prompt order, membership, and text;
-;; Emacs keeps only the selected message id and the text currently in
-;; the buffer.
+;; In a DSH-Prompt buffer, M-n/M-p can walk through the prompt history
+;; of the bound buffer.  We track previous prompts by message id; the
+;; text is stored on the host and fetched on demand.  Any unsent draft
+;; prompt in each DSH-Prompt buffer is stashed when the user starts
+;; walking, and restored upon walking back to the front.
 
 (defvar dsh-bridge--prompt-walk-timers nil
   "Alist of (SESSION-ID . TIMER) for deferred prompt-walk refreshes.")
@@ -2393,25 +2399,22 @@ variable is updated by `dsh-bridge--prompt-record-sent'.")
 ;; The buffer-local variable `dsh-bridge--prompt-walk' is initialized
 ;; only after the buffer has adopted a session.  Watch out: there may
 ;; be multiple DSH-Prompt buffers, each with its own stashed draft,
-;; bound to the same session!  When the history walk ends, we reset to
-;; nil; this happenss if the walk returns to the draft, or the user
-;; sent a historical prompt, or the buffer is retargeted.
+;; bound to the same session!  When the history walk ends (by the walk
+;; returning to the draft, the user sending a historical prompt, or
+;; the buffer being retargeted), reset this to nil.
 
 (defvar-local dsh-bridge--prompt-walk nil
   "Prompt history-walking data for the current DSH-Prompt buffer.
 This is nil if the buffer holds a draft, rather than showing history.
 Otherwise, it is a plist with keys `:session' (the resolved session ID),
-`:id' (the durable id of the prompt being shown), and `:draft' (the draft
-stashed when the walk began), plus the last host-reported display
-metadata: `:position', `:total', `:queued', `:placement',
-`:queue-position', and `:attachment-count'.  The metadata is a display
-snapshot, not an authority for navigation: `M-p' and `M-n' ask the host
-to resolve the next prompt from `:id'.")
+`:id' (the durable id of the prompt being shown), `:draft' (the draft
+stashed when the walk began), and the following host-reported
+metadata (as display snapshots only): `:position', `:total', `:queued',
+`:placement', `:queue-position', and `:attachment-count'.")
 
 (defun dsh-bridge--prompt-display-target ()
   "Return (SESSION . KIND) naming the current DSH-Prompt buffer's target.
-KIND is `bound', `pin', or `predicted'; nil means no session can be named.
-This is advisory, and used for the purposes of redisplay."
+KIND is `bound', `pin', `predicted', or nil if no session can be named."
   (cond
    (dsh-bridge--prompt-session
     (cons dsh-bridge--prompt-session 'bound))
@@ -2433,9 +2436,9 @@ walking the prompt history."
 (defun dsh-bridge--prompt-restore-draft ()
   "End the current DSH-Prompt history walk.
 If the DSH-Prompt buffer is not showing history, do nothing.  If the
-buffer contains a historical prompt that the user has modified, end the
-walk without altering the buffer contents.  Otherwise, restore any draft
-that was stashed when beginning the walk."
+buffer contains a historical prompt the user has modified, end the walk
+without altering the buffer contents.  Otherwise, restore any draft that
+was stashed when beginning the walk."
   (when dsh-bridge--prompt-walk
     (unless (buffer-modified-p)
       (let ((inhibit-read-only t))
@@ -2449,15 +2452,6 @@ that was stashed when beginning the walk."
 	    (set-buffer-modified-p t)))))
     (setq-local dsh-bridge--prompt-walk nil)))
 
-(defun dsh-bridge--prompt-buffer-bound-to (session-id)
-  "Return a live DSH-Prompt buffer explicitly bound to SESSION-ID.
-A nil SESSION-ID matches an unbound DSH-Prompt buffer."
-  (seq-find (lambda (buffer)
-	      (with-current-buffer buffer
-		(and (derived-mode-p 'dsh-bridge-prompt-mode)
-		     (equal dsh-bridge--prompt-session session-id))))
-	    (buffer-list)))
-
 (defun dsh-bridge--get-prompt-buffer (session-id)
   "Return an existing DSH-Prompt buffer that is usable for SESSION-ID.
 SESSION-ID is a session id, or nil for an unbound prompt buffer.
@@ -2465,14 +2459,18 @@ SESSION-ID is a session id, or nil for an unbound prompt buffer.
 If there exists a DSH-Prompt buffer matching SESSION-ID, return that.
 Otherwise, try other DSH-Prompt buffers, looking for one not holding an
 unsent draft.  If no qualifying DSH-Prompt buffer is found, return nil."
-  (or (dsh-bridge--prompt-buffer-bound-to session-id)
-      (seq-find (lambda (buffer)
-		  (with-current-buffer buffer
-		    (and (derived-mode-p 'dsh-bridge-prompt-mode)
-			 (not (dsh-bridge--prompt-draft-p)))))
-		(buffer-list))))
+  (let ((buffers (dsh-bridge--get-buffers 'dsh-bridge-prompt-mode)))
+    (or (seq-find (lambda (buffer)
+		    (with-current-buffer buffer
+		      (equal dsh-bridge--prompt-session session-id)))
+		  buffers)
+	(seq-find (lambda (buffer)
+		    (with-current-buffer buffer
+		      (not (dsh-bridge--prompt-draft-p))))
+		  buffers))))
 
-(defun dsh-bridge--prompt-fetch-view (session-id prompt-id direction &optional quiet)
+(defun dsh-bridge--prompt-fetch-view (session-id prompt-id direction
+						 &optional quiet)
   "Resolve PROMPT-ID's history view in SESSION-ID at DIRECTION.
 PROMPT-ID may be nil only for DIRECTION \"older\", which asks for the newest
 prompt.  Return the host's view alist, or nil after reporting a failure.
@@ -2490,13 +2488,12 @@ QUIET suppresses the failure message for background refreshes."
 	 (alist (cdr response)))
     (cond
      ((and (eq status 200) alist) alist)
-     (t
-      (unless quiet
-	(message "dsh-bridge: %s"
-		 (if (null status)
-		     "prompt lookup failed"
-		   (or (and (listp alist) (alist-get 'error alist))
-		       (format "prompt lookup failed (HTTP %s)" status)))))
+     ((not quiet)
+      (message "dsh-bridge: %s"
+	       (if (null status)
+		   "prompt lookup failed"
+		 (or (and (listp alist) (alist-get 'error alist))
+		     (format "prompt lookup failed (HTTP %s)" status))))
       nil))))
 
 (defun dsh-bridge--queue-counts-store (session-id queued steering)
@@ -2505,14 +2502,6 @@ QUIET suppresses the failure message for background refreshes."
 	(cons (cons session-id (cons queued steering))
 	      (assoc-delete-all session-id dsh-bridge--session-queue-counts)))
   (dsh-bridge--header-refresh))
-
-(defun dsh-bridge--queue-counts-refresh (session-id)
-  "Read SESSION-ID's pending prompt counts into the header cache.
-One small request on prompt open; a failure leaves the last known value."
-  (when session-id
-    (when-let* ((counts (dsh-bridge--pending-prompt-counts session-id)))
-      (dsh-bridge--queue-counts-store session-id
-				      (car counts) (cdr counts)))))
 
 (defun dsh-bridge--prompt-current-pending ()
   "Return the pending metadata of the prompt shown by the current walk.
@@ -2617,40 +2606,41 @@ If the buffer contains a draft prompt (not history), stash it so that
 `dsh-bridge-prompt-next-history' can restore later.  If the DSH-Prompt
 buffer is not yet bound to a session, bind it before the walk starts."
   (interactive)
-  (unless (derived-mode-p 'dsh-bridge-prompt-mode)
+  (cond
+   ((not (derived-mode-p 'dsh-bridge-prompt-mode))
     (user-error "Not in a DSH-Prompt buffer"))
-  (if (null dsh-bridge--prompt-walk)
-      ;; Resolve the newest prompt and adopt the host-reported session.
-      (let ((view (dsh-bridge--prompt-fetch-view
-		   (dsh-bridge--effective-session) nil "older")))
-	(when view
-	  (pcase (alist-get 'result view)
-	    ("found"
-	     (let ((session (alist-get 'sessionId view)))
-	       (unless (equal session dsh-bridge--prompt-session)
-		 (dsh-bridge--prompt-bind-session session))
-	       (setq-local dsh-bridge--prompt-walk
-			   (list :session session :id nil
-				 :draft (buffer-string)))
-	       (dsh-bridge--prompt-view-apply view)))
-	    (_ (message "No earlier prompts.")))))
-    ;; A walk is already active.  If we edited a history prompt,
-    ;; disallow walking to avoid losing data.
-    (if (buffer-modified-p)
-	(user-error "Prompt modified; send it or revert buffer first")
-      (let* ((walk dsh-bridge--prompt-walk)
-	     (view (dsh-bridge--prompt-fetch-view
-		    (plist-get walk :session) (plist-get walk :id) "older")))
-	(when view
-	  (pcase (alist-get 'result view)
-	    ("found" (dsh-bridge--prompt-view-apply view))
-	    ("at-start"
-	     (dsh-bridge--prompt-walk-set-display view)
-	     (message "No earlier prompts."))
-	    ("gone"
-	     (dsh-bridge--prompt-walk-gone)
-	     (message "dsh-bridge: prompt is no longer in the history; text kept as draft"))
-	    (_ (message "No earlier prompts."))))))))
+   ((null dsh-bridge--prompt-walk)
+    ;; Resolve the newest prompt and adopt the host-reported session.
+    (when-let* ((view (dsh-bridge--prompt-fetch-view
+		       (dsh-bridge--effective-session) nil "older")))
+      (if (equal (alist-get 'result view) "found")
+	  (let ((session (alist-get 'sessionId view)))
+	    (unless (equal session dsh-bridge--prompt-session)
+	      (dsh-bridge--prompt-bind-session session))
+	    (setq-local dsh-bridge--prompt-walk
+			(list :session session :id nil
+			      :draft (buffer-string)))
+	    (dsh-bridge--prompt-view-apply view))
+	(message "No earlier prompts."))))
+   ;; A walk is already active.  If we edited a historical prompt,
+   ;; disallow walking to avoid losing data.
+   ((buffer-modified-p)
+    (user-error "Prompt modified; send it or revert buffer first"))
+   (t
+    (when-let* ((view (dsh-bridge--prompt-fetch-view
+		       (plist-get dsh-bridge--prompt-walk :session)
+		       (plist-get dsh-bridge--prompt-walk :id)
+		       "older")))
+      (pcase (alist-get 'result view)
+	("found" (dsh-bridge--prompt-view-apply view))
+	("at-start"
+	 (dsh-bridge--prompt-walk-set-display view)
+	 (message "No earlier prompts."))
+	("gone"
+	 (dsh-bridge--prompt-walk-gone)
+	 (message "dsh-bridge: prompt is no longer in the history; \
+text kept as draft"))
+	(_ (message "No earlier prompts.")))))))
 
 (defun dsh-bridge-prompt-next-history ()
   "Move forward through the DSH prompt history.
@@ -2724,11 +2714,10 @@ QUIET suppresses lookup failure messages."
   "Return every live DSH-Prompt buffer walking a prompt in SESSION-ID."
   (seq-filter (lambda (buffer)
 		(with-current-buffer buffer
-		  (and (derived-mode-p 'dsh-bridge-prompt-mode)
-		       dsh-bridge--prompt-walk
+		  (and dsh-bridge--prompt-walk
 		       (equal session-id
 			      (plist-get dsh-bridge--prompt-walk :session)))))
-	      (buffer-list)))
+	      (dsh-bridge--get-buffers 'dsh-bridge-prompt-mode)))
 
 (defun dsh-bridge--prompt-walk-refresh-session (session-id &optional quiet)
   "Refresh every walk in SESSION-ID against the host.
@@ -3937,27 +3926,20 @@ turns cache and status tracker, and does no I/O."
 	  (dsh-bridge--format-duration (- (* 1000 (float-time)) start)
 				       'compact)))))))
 
-(defun dsh-bridge--view-buffers ()
-  "Return all live buffers in `dsh-bridge-view-mode'."
-  (seq-filter (lambda (buf)
-		(with-current-buffer buf
-		  (eq major-mode 'dsh-bridge-view-mode)))
-	      (buffer-list)))
-
 (defun dsh-bridge--session-views (session-id)
   "Return all live DSH-View buffers showing SESSION-ID.
 A nil SESSION-ID matches view buffers not bound to a session."
   (seq-filter (lambda (buf)
 		(with-current-buffer buf
 		  (equal dsh-bridge--view-content-session session-id)))
-	      (dsh-bridge--view-buffers)))
+	      (dsh-bridge--get-buffers 'dsh-bridge-view-mode)))
 
 (defun dsh-bridge--session-view (session-id)
   "Return a DSH-View buffer showing SESSION-ID, or nil."
   (seq-find (lambda (buf)
 	      (with-current-buffer buf
 		(equal dsh-bridge--view-content-session session-id)))
-	    (dsh-bridge--view-buffers)))
+	    (dsh-bridge--get-buffers 'dsh-bridge-view-mode)))
 
 (defun dsh-bridge--parked-view ()
   "Return a parked DSH-View buffer, or nil.
@@ -3973,7 +3955,7 @@ running turn, or waiting for a reply to a query/approval."
 				 dsh-bridge--pending-questions))
 		     (not (assoc dsh-bridge--view-content-session
 				 dsh-bridge--pending-approvals)))))
-	    (dsh-bridge--view-buffers)))
+	    (dsh-bridge--get-buffers 'dsh-bridge-view-mode)))
 
 (defun dsh-bridge--view-new (session-id)
   "Create and return a DSH-View buffer for SESSION-ID.
@@ -4305,7 +4287,7 @@ ticking."
   (seq-filter (lambda (buf)
 		(and (get-buffer-window buf 'visible)
 		     (dsh-bridge--view-running-duration-p buf)))
-	      (dsh-bridge--view-buffers)))
+	      (dsh-bridge--get-buffers 'dsh-bridge-view-mode)))
 
 (defun dsh-bridge--view-ticker-ensure ()
   "Start or retain the DSH-View header's elapsed ticker, as needed."
@@ -6364,9 +6346,8 @@ question is resolved from the DSH web interface).")
   "The live question buffer answering REQUEST-ID, or nil."
   (seq-find (lambda (buffer)
 	      (with-current-buffer buffer
-		(and (eq major-mode 'dsh-bridge-question-mode)
-		     (equal dsh-bridge--question-request-id request-id))))
-	    (buffer-list)))
+		(equal dsh-bridge--question-request-id request-id)))
+	    (dsh-bridge--get-buffers 'dsh-bridge-question-mode)))
 
 (defun dsh-bridge--question-mark-resolved (request-id outcome)
   "Mark the DSH-Question buffer for REQUEST-ID as resolved.
@@ -7464,7 +7445,9 @@ failure leaves the header segment empty until the next trigger."
     (dsh-bridge--fetch-models session)
     (dsh-bridge--fetch-context session)
     (dsh-bridge--plan-goal-refresh session t)
-    (dsh-bridge--queue-counts-refresh session)))
+    (when-let* ((counts (dsh-bridge--pending-prompt-counts session)))
+      (dsh-bridge--queue-counts-store session
+				      (car counts) (cdr counts)))))
 
 (defun dsh-bridge--select-model-apply (session-id provider model effort)
   "POST /model for SESSION-ID and refresh the model cache on success."

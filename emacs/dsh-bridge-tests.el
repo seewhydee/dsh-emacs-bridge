@@ -13540,8 +13540,7 @@ bound to the invoking buffer's effective session, not to the default."
             (setq major-mode 'dsh-bridge-view-mode)
             (setq dsh-bridge--view-content-session "view-session-42")
             (dsh-bridge-attach-file (list file)))
-          (let ((prompt (dsh-bridge--prompt-buffer-bound-to
-			 "view-session-42")))
+          (let ((prompt (dsh-bridge--get-prompt-buffer "view-session-42")))
 	    (should prompt)
 	    (with-current-buffer prompt
 	      (should (equal dsh-bridge--prompt-session

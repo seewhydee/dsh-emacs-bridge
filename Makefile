@@ -159,9 +159,12 @@ publish:
 	@echo "published $(RELEASE_DIR)/$(PLUGIN_TGZ)"
 	@$(SHA256) $(RELEASE_DIR)/$(PLUGIN_TGZ)
 
-test: no-stale-elc descriptor-check no-eager-load autoload-check
+# pnpm tests require an Internet connection
+test: ert-test
 	cd dsh-plugin && pnpm typecheck
 	cd dsh-plugin && pnpm test
+
+ert-test: no-stale-elc descriptor-check no-eager-load autoload-check
 	emacs --batch -L emacs -l emacs/dsh-bridge-tests.el \
 	      -l emacs/dsh-bridge-extras-tests.el \
 	      -f ert-run-tests-batch-and-exit
