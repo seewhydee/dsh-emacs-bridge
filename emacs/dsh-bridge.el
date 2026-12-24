@@ -1350,11 +1350,8 @@ Currently supported events are:
        ((equal kind "compaction")
 	(dsh-bridge--compaction-notify id event))
        ((equal kind "queue-changed")
-	(let ((queued (alist-get 'queued event))
-	      (steering (alist-get 'steering event)))
-	  (when (and (numberp queued) (numberp steering))
-	    (dsh-bridge--queue-counts-store id queued steering)
-	    (dsh-bridge--prompt-walk-schedule id))))
+	(when (dsh-bridge--queue-counts-store id event)
+	  (dsh-bridge--prompt-walk-schedule id)))
        ((equal kind "context")
 	(let ((used (alist-get 'usedTokens event))
 	      (window (alist-get 'contextWindow event)))
@@ -2427,18 +2424,18 @@ KIND is `bound', `pin', `predicted', or nil if no session can be named."
 
 (defun dsh-bridge--prompt-draft-p ()
   "Whether the current DSH-Prompt buffer holds unsent text.
-Modified text counts, as does a non-empty draft that was stashed while
-walking the prompt history."
+This returns non-nil if the buffer is modified (by the user composing a
+draft or editing a historical prompt), or if a non-empty draft is
+stashed while walking the prompt history."
   (or (buffer-modified-p)
       (dsh-bridge--normalized-string
        (plist-get dsh-bridge--prompt-walk :draft))))
 
 (defun dsh-bridge--prompt-restore-draft ()
   "End the current DSH-Prompt history walk.
-If the DSH-Prompt buffer is not showing history, do nothing.  If the
-buffer contains a historical prompt the user has modified, end the walk
-without altering the buffer contents.  Otherwise, restore any draft that
-was stashed when beginning the walk."
+If the DSH-Prompt buffer is not showing history, do nothing.  If it
+contains a historical prompt the user has modified, end the walk without
+altering the buffer contents.  Otherwise, restore any stashed draft."
   (when dsh-bridge--prompt-walk
     (unless (buffer-modified-p)
       (let ((inhibit-read-only t))
@@ -2453,7 +2450,7 @@ was stashed when beginning the walk."
     (setq-local dsh-bridge--prompt-walk nil)))
 
 (defun dsh-bridge--get-prompt-buffer (session-id)
-  "Return an existing DSH-Prompt buffer that is usable for SESSION-ID.
+  "Return an existing DSH-Prompt buffer usable for SESSION-ID.
 SESSION-ID is a session id, or nil for an unbound prompt buffer.
 
 If there exists a DSH-Prompt buffer matching SESSION-ID, return that.
@@ -2471,29 +2468,39 @@ unsent draft.  If no qualifying DSH-Prompt buffer is found, return nil."
 
 (defun dsh-bridge--prompt-lookup (session-id prompt-id direction
 					     &optional quiet)
-  "Look up a prompt-history position in SESSION-ID at DIRECTION.
-DIRECTION is \"older\" or \"newer\" to look up the adjacent prompt in that
-chronological direction from PROMPT-ID, or \"self\" to look up PROMPT-ID
-itself.  PROMPT-ID may be nil only with \"older\", which starts at the
-newest prompt.  SESSION-ID may be nil to let the host resolve its active
-session.
+  "Look up a historical prompt for SESSION-ID, and return its data.
+SESSION-ID may be nil to let the host resolve its active session.
 
-The history is the host's live pending prompts in queue action order
-(steering first, then queued FIFO), followed by committed prompts newest
-first; a pending prompt shadows its committed copy.
+PROMPT-ID is an id string for an historical prompt, and DIRECTION is a
+string specifying which prompt, relative to PROMPT-ID, to look up: it
+can be \"older\" or \"newer\" to look up an adjacent prompt in that
+chronological direction, or \"self\" to look up PROMPT-ID itself.
+PROMPT-ID may be nil only with \"older\", which means to start at the
+newest prompt.
 
-Return the host's response alist, or nil after reporting a failure.  It
-carries `sessionId' (the resolved session), `result', `total' (the number
-of prompts), `queued' (queued pending prompts), and, unless `result' is
-`gone' or `empty', `index' (the target's zero-based position) and `prompt'
-(an alist with the prompt's `id', `text', and, for a pending prompt,
-`placement', `position', and `attachments' display metadata).  `result'
-is `found' for the target, `at-start'/`at-end' when PROMPT-ID is already
-at that end of the history (the current prompt is returned), `gone' when
-PROMPT-ID is absent, and `empty' when starting without an id finds no
-prompts.
-Attachment content is never included.  QUIET suppresses the failure
-message."
+If QUIET is non-nil, suppress the failure message if the lookup fails.
+
+The host determines which prompt to return; the order consists of
+pending prompts (steering first, then queued FIFO), followed by
+committed prompts (newest first).  A pending prompt shadows its
+committed copy.
+
+The return value is an alist, or nil if the lookup failed.  The alist
+carries the following:
+- `sessionId': the resolved session.
+- `total': the number of prompts in the history.
+- `queued': the number of pending prompts queued for a later turn;
+  this does not include pending steering prompts.
+- `result': `found' if a prompt was located, `at-start'/`at-end' if
+  PROMPT-ID is already at the start/end, `gone' if PROMPT-ID is absent
+  from the host, and `empty' if starting with no id found no prompts.
+- `index': the located prompt's zero-based position; omitted if `result'
+  is `gone' or `empty'.
+- `prompt': an alist with the prompt's `id', `text', and, for a pending
+  prompt, `placement', `position', and `attachments' display metadata.
+
+Attachment-only prompts are included while pending, with empty `text';
+once committed, they are omitted from the history."
   (let* ((path (concat "/prompt?direction=" direction
 		       (if session-id
 			   (concat "&sessionId="
@@ -2515,12 +2522,20 @@ message."
 		     (format "prompt lookup failed (HTTP %s)" status))))
       nil))))
 
-(defun dsh-bridge--queue-counts-store (session-id queued steering)
-  "Cache SESSION-ID's pending prompt counts and redraw the headers."
-  (setq dsh-bridge--session-queue-counts
-	(cons (cons session-id (cons queued steering))
-	      (assoc-delete-all session-id dsh-bridge--session-queue-counts)))
-  (dsh-bridge--header-refresh))
+(defun dsh-bridge--queue-counts-store (session-id alist)
+  "Cache SESSION-ID's pending prompt counts and redraw the headers.
+ALIST should be an alist with both `queued' and `steering'; if both
+values are numbers, set `dsh-bridge--session-queue-counts' and refresh
+headers, and return t.  Otherwise, do nothing and return nil."
+  (let ((queued (alist-get 'queued alist))
+	(steering (alist-get 'steering alist)))
+    (when (and (numberp queued) (numberp steering))
+      (setq dsh-bridge--session-queue-counts
+	    (cons (cons session-id (cons queued steering))
+		  (assoc-delete-all session-id
+				    dsh-bridge--session-queue-counts)))
+      (dsh-bridge--header-refresh)
+      t)))
 
 (defun dsh-bridge--prompt-current-pending ()
   "Return the pending metadata of the prompt shown by the current walk.
@@ -2711,13 +2726,6 @@ occurrence is addressed even when another prompt has identical text."
 		   (format "queue action failed (HTTP %s)" status)))
       nil))))
 
-(defun dsh-bridge--prompt-queue-store-counts (session-id response)
-  "Store the queue counts in RESPONSE for SESSION-ID when present."
-  (let ((queued (alist-get 'queued response))
-	(steering (alist-get 'steering response)))
-    (when (and (numberp queued) (numberp steering))
-      (dsh-bridge--queue-counts-store session-id queued steering))))
-
 (defun dsh-bridge--prompt-walk-refresh-current (&optional quiet)
   "Refresh the current walk from the host without changing buffer text.
 On a gone prompt, preserve the visible text as a draft and end the walk.
@@ -2789,7 +2797,7 @@ stale item leaves the buffer and its text untouched."
       (user-error "Queued prompt has no message id"))
     (when-let* ((response
 		 (dsh-bridge--prompt-queue-mutate session item-id "steer")))
-      (dsh-bridge--prompt-queue-store-counts session response)
+      (dsh-bridge--queue-counts-store session response)
       (dsh-bridge--prompt-walk-refresh-session session t)
       (message "dsh-bridge: steering requested"))))
 
@@ -2827,7 +2835,7 @@ buffer and its text untouched."
 		    (t "The attachments will be discarded. "))))
       (when-let* ((response
 		   (dsh-bridge--prompt-queue-mutate session item-id "remove")))
-	(dsh-bridge--prompt-queue-store-counts session response)
+	(dsh-bridge--queue-counts-store session response)
 	;; The host now reports the id gone; the walk ends and keeps the
 	;; visible text as the draft without erasing or re-showing it.
 	(dsh-bridge--prompt-walk-refresh-session session t)
@@ -7466,8 +7474,7 @@ failure leaves the header segment empty until the next trigger."
     (dsh-bridge--fetch-context session)
     (dsh-bridge--plan-goal-refresh session t)
     (when-let* ((counts (dsh-bridge--pending-prompt-counts session)))
-      (dsh-bridge--queue-counts-store session
-				      (car counts) (cdr counts)))))
+      (dsh-bridge--queue-counts-store session counts))))
 
 (defun dsh-bridge--select-model-apply (session-id provider model effort)
   "POST /model for SESSION-ID and refresh the model cache on success."
@@ -8456,16 +8463,14 @@ automatically.  Use `dsh-bridge-unpin-target' to clear the pin."
 ;;; Stopping a running session
 
 (defun dsh-bridge--pending-prompt-counts (session-id)
-  "Return (QUEUED . STEERING) pending-prompt counts for SESSION-ID.
-The counts are read fresh from `GET /sessions/queue', never cached: they
-word a confirmation about stopping, so they must describe the session as
-it is now.  Return nil when the read does not answer (a transport fault,
-or a plugin that predates the route)."
+  "Return pending-prompt count data for SESSION-ID.
+The return value is an alist containing `queued' and `steering' counts,
+fetched from the host, or nil if no data could be obtained, e.g., if
+there is a transport fault."
   (let ((result (dsh-bridge--request
 		 "GET" (dsh-bridge--path "/sessions/queue" session-id) nil)))
     (when (eq (car result) 200)
-      (cons (or (alist-get 'queued (cdr result)) 0)
-	    (or (alist-get 'steering (cdr result)) 0)))))
+      (cdr result))))
 
 (defun dsh-bridge--stop-confirmation (session-id)
   "Return the confirmation text for stopping SESSION-ID.
@@ -8473,8 +8478,8 @@ If the session has a pending query or approval, or queued prompt(s), the
 confirmation message flags it explicitly."
   (when session-id
     (let* ((counts (dsh-bridge--pending-prompt-counts session-id))
-	   (queued (car-safe counts))
-	   (steering (cdr-safe counts))
+	   (queued (alist-get 'queued counts))
+	   (steering (alist-get 'steering counts))
 	   (notes nil))
       (when (and steering (> steering 0))
 	(push (format "%d steering prompt%s may linger or be discarded"
@@ -8568,8 +8573,9 @@ compaction in progress) is reported with the host-supplied text."
       (user-error "Session has an active query; answer or cancel first."))
      ((and id (assoc id dsh-bridge--pending-approvals))
       (user-error "Session has an approval request; answer or cancel first."))
-     ((let ((counts (dsh-bridge--pending-prompt-counts id)))
-	(and (consp counts) (> (car counts) 0)))
+     ((let* ((counts (dsh-bridge--pending-prompt-counts id))
+	     (queued (alist-get 'queued counts)))
+	(and (numberp queued) (> queued 0)))
       (user-error "Session has queued input; stop or send it first"))
      ((let ((context (dsh-bridge--context-label id)))
 	(not (y-or-n-p

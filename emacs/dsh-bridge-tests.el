@@ -2298,10 +2298,28 @@ empty roster errors instead of yielding a follow-the-default binding."
 		((symbol-function 'dsh-bridge--fetch-context) #'ignore)
 		((symbol-function 'dsh-bridge--plan-goal-refresh) #'ignore)
 		((symbol-function 'dsh-bridge--pending-prompt-counts)
-		 (lambda (_session) '(2 . 1))))
+		 (lambda (_session) '((queued . 2) (steering . 1)))))
 	(dsh-bridge--refresh-prompt-metadata))
       (should (equal (cdr (assoc "s1" dsh-bridge--session-queue-counts))
 		     '(2 . 1))))))
+
+(ert-deftest dsh-bridge-queue-counts-store-rejects-incomplete-counts ()
+  "A count payload missing either value leaves the cached totals untouched."
+  (let ((dsh-bridge--session-queue-counts '(("s1" . (2 . 1))))
+	(refreshed nil))
+    (cl-letf (((symbol-function 'dsh-bridge--header-refresh)
+	       (lambda () (setq refreshed t))))
+      (should-not (dsh-bridge--queue-counts-store "s1" '((queued . 3))))
+      (should-not (dsh-bridge--queue-counts-store "s1" '((steering . 1))))
+      (should-not (dsh-bridge--queue-counts-store "s1" nil))
+      (should-not refreshed)
+      (should (equal (cdr (assoc "s1" dsh-bridge--session-queue-counts))
+		     '(2 . 1)))
+      (should (dsh-bridge--queue-counts-store
+	       "s1" '((queued . 3) (steering . 2))))
+      (should refreshed)
+      (should (equal (cdr (assoc "s1" dsh-bridge--session-queue-counts))
+		     '(3 . 2))))))
 
 (ert-deftest dsh-bridge-prompt-steer-sends-exact-item ()
   "M-x steer posts the shown id and refreshes metadata from the host."
