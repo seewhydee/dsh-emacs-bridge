@@ -56,7 +56,7 @@ import {
   parseSendMode,
   pendingPrompts,
   planChangedMessage,
-  promptView,
+  promptLookup,
   queueChangedMessage,
   queueCounts,
   queueCountsFromWire,
@@ -1782,7 +1782,7 @@ describe('pendingPrompts', () => {
   })
 })
 
-describe('promptView', () => {
+describe('promptLookup', () => {
   const message = (id: string, text: string) => ({
     id,
     source: { kind: 'user' },
@@ -1798,21 +1798,21 @@ describe('promptView', () => {
   })
 
   it('orders pending entries first, then committed prompts newest first', () => {
-    expect(promptView(committed, pending, { direction: 'older' })).toMatchObject({
+    expect(promptLookup(committed, pending, { direction: 'older' })).toMatchObject({
       result: 'found',
       prompt: { id: 's1', text: 'steer', placement: 'steering' },
       index: 0,
       total: 5,
       queued: 2,
     })
-    expect(promptView(committed, pending, { id: 'c1', direction: 'older' })).toEqual({
+    expect(promptLookup(committed, pending, { id: 'c1', direction: 'older' })).toEqual({
       result: 'at-start',
       prompt: { id: 'c1', text: 'oldest committed' },
       index: 4,
       total: 5,
       queued: 2,
     })
-    expect(promptView(committed, pending, { id: 'c2', direction: 'newer' })).toMatchObject({
+    expect(promptLookup(committed, pending, { id: 'c2', direction: 'newer' })).toMatchObject({
       result: 'found',
       prompt: { id: 'q2', text: 'second queued', placement: 'queued', position: 2 },
       index: 2,
@@ -1820,12 +1820,12 @@ describe('promptView', () => {
   })
 
   it('resolves the newest prompt and the at-end boundary by position', () => {
-    expect(promptView(committed, pending, { id: 's1', direction: 'newer' })).toMatchObject({
+    expect(promptLookup(committed, pending, { id: 's1', direction: 'newer' })).toMatchObject({
       result: 'at-end',
       prompt: { id: 's1' },
       index: 0,
     })
-    expect(promptView(committed, pending, { id: 'q1', direction: 'self' })).toMatchObject({
+    expect(promptLookup(committed, pending, { id: 'q1', direction: 'self' })).toMatchObject({
       result: 'found',
       prompt: { id: 'q1', text: 'first queued', placement: 'queued', position: 1 },
       index: 1,
@@ -1833,12 +1833,12 @@ describe('promptView', () => {
   })
 
   it('reports a missing id as gone and never duplicates a pending id', () => {
-    expect(promptView(committed, pending, { id: 'missing', direction: 'self' })).toEqual({
+    expect(promptLookup(committed, pending, { id: 'missing', direction: 'self' })).toEqual({
       result: 'gone',
       total: 5,
       queued: 2,
     })
-    expect(promptView([{ id: 'q1', text: 'stale committed copy' }], pending, {
+    expect(promptLookup([{ id: 'q1', text: 'stale committed copy' }], pending, {
       id: 'q1',
       direction: 'self',
     })).toMatchObject({
@@ -1849,12 +1849,12 @@ describe('promptView', () => {
   })
 
   it('reports an empty history only for an id-less walk start', () => {
-    expect(promptView([], [], { direction: 'older' })).toEqual({
+    expect(promptLookup([], [], { direction: 'older' })).toEqual({
       result: 'empty',
       total: 0,
       queued: 0,
     })
-    expect(promptView([], [], { id: 'missing', direction: 'self' })).toEqual({
+    expect(promptLookup([], [], { id: 'missing', direction: 'self' })).toEqual({
       result: 'gone',
       total: 0,
       queued: 0,

@@ -2382,11 +2382,11 @@ for the new workspace."
 
 ;;; Prompt history
 
-;; In a DSH-Prompt buffer, M-n/M-p can walk through the prompt history
-;; of the bound buffer.  We track previous prompts by message id; the
-;; text is stored on the host and fetched on demand.  Any unsent draft
-;; prompt in each DSH-Prompt buffer is stashed when the user starts
-;; walking, and restored upon walking back to the front.
+;; In a DSH-Prompt buffer, M-n/M-p walks through the prompt history of
+;; the bound buffer.  We track historical prompts by id; the text is
+;; stored on the host and fetched on demand.  Any unsent draft prompt
+;; in each DSH-Prompt buffer is stashed when the user starts walking,
+;; and restored upon walking back to the front.
 
 (defvar dsh-bridge--prompt-walk-timers nil
   "Alist of (SESSION-ID . TIMER) for deferred prompt-walk refreshes.")
@@ -2469,12 +2469,31 @@ unsent draft.  If no qualifying DSH-Prompt buffer is found, return nil."
 		      (not (dsh-bridge--prompt-draft-p))))
 		  buffers))))
 
-(defun dsh-bridge--prompt-fetch-view (session-id prompt-id direction
-						 &optional quiet)
-  "Resolve PROMPT-ID's history view in SESSION-ID at DIRECTION.
-PROMPT-ID may be nil only for DIRECTION \"older\", which asks for the newest
-prompt.  Return the host's view alist, or nil after reporting a failure.
-QUIET suppresses the failure message for background refreshes."
+(defun dsh-bridge--prompt-lookup (session-id prompt-id direction
+					     &optional quiet)
+  "Look up a prompt-history position in SESSION-ID at DIRECTION.
+DIRECTION is \"older\" or \"newer\" to look up the adjacent prompt in that
+chronological direction from PROMPT-ID, or \"self\" to look up PROMPT-ID
+itself.  PROMPT-ID may be nil only with \"older\", which starts at the
+newest prompt.  SESSION-ID may be nil to let the host resolve its active
+session.
+
+The history is the host's live pending prompts in queue action order
+(steering first, then queued FIFO), followed by committed prompts newest
+first; a pending prompt shadows its committed copy.
+
+Return the host's response alist, or nil after reporting a failure.  It
+carries `sessionId' (the resolved session), `result', `total' (the number
+of prompts), `queued' (queued pending prompts), and, unless `result' is
+`gone' or `empty', `index' (the target's zero-based position) and `prompt'
+(an alist with the prompt's `id', `text', and, for a pending prompt,
+`placement', `position', and `attachments' display metadata).  `result'
+is `found' for the target, `at-start'/`at-end' when PROMPT-ID is already
+at that end of the history (the current prompt is returned), `gone' when
+PROMPT-ID is absent, and `empty' when starting without an id finds no
+prompts.
+Attachment content is never included.  QUIET suppresses the failure
+message."
   (let* ((path (concat "/prompt?direction=" direction
 		       (if session-id
 			   (concat "&sessionId="
@@ -2506,7 +2525,7 @@ QUIET suppresses the failure message for background refreshes."
 (defun dsh-bridge--prompt-current-pending ()
   "Return the pending metadata of the prompt shown by the current walk.
 This is an entry-shaped alist for the header and menu, assembled from the
-host's last view of the selected prompt; nil for a draft or a committed
+host's last lookup of the selected prompt; nil for a draft or a committed
 prompt."
   (when-let* ((walk dsh-bridge--prompt-walk)
 	      (placement (plist-get walk :placement)))
@@ -2542,7 +2561,7 @@ string has the form \" (k/n)\", 1-indexed, with 1 being the most recent
 entry in the history.  If the DSH-Prompt buffer contains an unsent
 prompt (i.e., one still being composed), return an empty string.
 
-This function uses the display metadata from the last host view, and does
+This function uses the display metadata from the last host lookup, and does
 not contact the host."
   (let ((walk dsh-bridge--prompt-walk))
     (if (and walk
@@ -2557,17 +2576,17 @@ not contact the host."
       "")))
 
 (defun dsh-bridge--prompt-display-text (text)
-  "Replace the current prompt buffer text with TEXT, as a pristine view."
+  "Replace the current prompt buffer text with TEXT and mark it unmodified."
   (let ((inhibit-read-only t))
     (erase-buffer))
   (insert (or text ""))
   (set-buffer-modified-p nil)
   (goto-char (point-max)))
 
-(defun dsh-bridge--prompt-walk-set-display (view)
-  "Update the current walk's display metadata from host VIEW.
+(defun dsh-bridge--prompt-walk-set-display (lookup)
+  "Update the current walk's display metadata from host LOOKUP.
 Do not change the buffer text or its draft."
-  (let* ((prompt (alist-get 'prompt view))
+  (let* ((prompt (alist-get 'prompt lookup))
 	 (walk dsh-bridge--prompt-walk)
 	 (attachments (and prompt (alist-get 'attachments prompt))))
     (setq-local dsh-bridge--prompt-walk
@@ -2575,9 +2594,9 @@ Do not change the buffer text or its draft."
 		      :id (or (and prompt (alist-get 'id prompt))
 			      (plist-get walk :id))
 		      :draft (plist-get walk :draft)
-		      :position (alist-get 'index view)
-		      :total (alist-get 'total view)
-		      :queued (alist-get 'queued view)
+		      :position (alist-get 'index lookup)
+		      :total (alist-get 'total lookup)
+		      :queued (alist-get 'queued lookup)
 		      :placement (and prompt (alist-get 'placement prompt))
 		      :queue-position (and prompt (alist-get 'position prompt))
 		      :attachment-count
@@ -2591,12 +2610,13 @@ prompt; an already-modified buffer stays modified."
   (unless (buffer-modified-p)
     (set-buffer-modified-p (not (string-empty-p (buffer-string))))))
 
-(defun dsh-bridge--prompt-view-apply (view)
-  "Show VIEW's target prompt and update the walk's display metadata."
-  (let ((prompt (alist-get 'prompt view)))
+(defun dsh-bridge--prompt-walk-show-target (lookup)
+  "Show LOOKUP's target prompt and update the walk's display metadata.
+LOOKUP must have a non-nil `prompt'."
+  (let ((prompt (alist-get 'prompt lookup)))
     (unless prompt
       (error "The host returned no prompt"))
-    (dsh-bridge--prompt-walk-set-display view)
+    (dsh-bridge--prompt-walk-set-display lookup)
     (dsh-bridge--prompt-display-text (alist-get 'text prompt))))
 
 (defun dsh-bridge-prompt-previous-history ()
@@ -2611,30 +2631,30 @@ buffer is not yet bound to a session, bind it before the walk starts."
     (user-error "Not in a DSH-Prompt buffer"))
    ((null dsh-bridge--prompt-walk)
     ;; Resolve the newest prompt and adopt the host-reported session.
-    (when-let* ((view (dsh-bridge--prompt-fetch-view
-		       (dsh-bridge--effective-session) nil "older")))
-      (if (equal (alist-get 'result view) "found")
-	  (let ((session (alist-get 'sessionId view)))
+    (when-let* ((lookup (dsh-bridge--prompt-lookup
+			 (dsh-bridge--effective-session) nil "older")))
+      (if (equal (alist-get 'result lookup) "found")
+	  (let ((session (alist-get 'sessionId lookup)))
 	    (unless (equal session dsh-bridge--prompt-session)
 	      (dsh-bridge--prompt-bind-session session))
 	    (setq-local dsh-bridge--prompt-walk
 			(list :session session :id nil
 			      :draft (buffer-string)))
-	    (dsh-bridge--prompt-view-apply view))
+	    (dsh-bridge--prompt-walk-show-target lookup))
 	(message "No earlier prompts."))))
    ;; A walk is already active.  If we edited a historical prompt,
    ;; disallow walking to avoid losing data.
    ((buffer-modified-p)
     (user-error "Prompt modified; send it or revert buffer first"))
    (t
-    (when-let* ((view (dsh-bridge--prompt-fetch-view
-		       (plist-get dsh-bridge--prompt-walk :session)
-		       (plist-get dsh-bridge--prompt-walk :id)
-		       "older")))
-      (pcase (alist-get 'result view)
-	("found" (dsh-bridge--prompt-view-apply view))
+    (when-let* ((lookup (dsh-bridge--prompt-lookup
+			 (plist-get dsh-bridge--prompt-walk :session)
+			 (plist-get dsh-bridge--prompt-walk :id)
+			 "older")))
+      (pcase (alist-get 'result lookup)
+	("found" (dsh-bridge--prompt-walk-show-target lookup))
 	("at-start"
-	 (dsh-bridge--prompt-walk-set-display view)
+	 (dsh-bridge--prompt-walk-set-display lookup)
 	 (message "No earlier prompts."))
 	("gone"
 	 (dsh-bridge--prompt-walk-gone)
@@ -2657,11 +2677,11 @@ stashed in `dsh-bridge-prompt-previous-history'."
     (user-error "Prompt modified; send it or revert buffer first"))
    (t
     (let* ((walk dsh-bridge--prompt-walk)
-	   (view (dsh-bridge--prompt-fetch-view
-		  (plist-get walk :session) (plist-get walk :id) "newer")))
-      (when view
-	(pcase (alist-get 'result view)
-	  ("found" (dsh-bridge--prompt-view-apply view))
+	   (lookup (dsh-bridge--prompt-lookup
+		    (plist-get walk :session) (plist-get walk :id) "newer")))
+      (when lookup
+	(pcase (alist-get 'result lookup)
+	  ("found" (dsh-bridge--prompt-walk-show-target lookup))
 	  ("at-end" (dsh-bridge--prompt-restore-draft))
 	  ("gone"
 	   (dsh-bridge--prompt-walk-gone)
@@ -2704,10 +2724,10 @@ On a gone prompt, preserve the visible text as a draft and end the walk.
 QUIET suppresses lookup failure messages."
   (when-let* ((walk dsh-bridge--prompt-walk)
 	      (id (plist-get walk :id)))
-    (when-let* ((view (dsh-bridge--prompt-fetch-view
-		       (plist-get walk :session) id "self" quiet)))
-      (pcase (alist-get 'result view)
-	("found" (dsh-bridge--prompt-walk-set-display view))
+    (when-let* ((lookup (dsh-bridge--prompt-lookup
+			 (plist-get walk :session) id "self" quiet)))
+      (pcase (alist-get 'result lookup)
+	("found" (dsh-bridge--prompt-walk-set-display lookup))
 	("gone" (dsh-bridge--prompt-walk-gone))))))
 
 (defun dsh-bridge--prompt-walking-buffers-for (session-id)
@@ -2847,11 +2867,11 @@ If walking through the prompt history, then:
    ((buffer-modified-p)
     ;; Restore the host's current text for this history entry.
     (let* ((walk dsh-bridge--prompt-walk)
-	   (view (dsh-bridge--prompt-fetch-view
-		  (plist-get walk :session) (plist-get walk :id) "self")))
-      (when view
-	(pcase (alist-get 'result view)
-	  ("found" (dsh-bridge--prompt-view-apply view))
+	   (lookup (dsh-bridge--prompt-lookup
+		    (plist-get walk :session) (plist-get walk :id) "self")))
+      (when lookup
+	(pcase (alist-get 'result lookup)
+	  ("found" (dsh-bridge--prompt-walk-show-target lookup))
 	  ("gone"
 	   (dsh-bridge--prompt-walk-gone)
 	   (message "dsh-bridge: prompt is no longer in the history; text kept as draft"))

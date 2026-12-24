@@ -52,11 +52,12 @@
 //        resuming, 404 unknown, 409 subagent-owned)
 //   GET  /dsh-bridge/prompt?sessionId=&direction=older|newer|self[&id=]
 //        -> resolve one history prompt by durable message id against the current
-//        pending-then-committed view ({ result: "found"|"at-start"|"at-end"|
-//        "gone"|"empty", prompt?: { id, text, placement?, position?, attachments? },
-//        index?, total, queued }). "older" without an id starts at the newest
-//        prompt; other directions require an id. Pending attachment entries
-//        carry display metadata only, never bytes.
+//        pending-then-committed prompt history ({ result:
+//        "found"|"at-start"|"at-end"|"gone"|"empty", prompt?: { id, text,
+//        placement?, position?, attachments? }, index?, total, queued }).
+//        "older" without an id starts at the newest prompt; other directions
+//        require an id. Pending attachment entries carry display metadata
+//        only, never attachment bytes.
 //   GET  /dsh-bridge/turns?sessionId=             -> turn-aggregated assistant
 //        replies, newest first (each turn: { turn, startedAt, endedAt?,
 //        reason?, endSeq?, failure?: { code?, message }, segments:
@@ -333,7 +334,7 @@ import {
   sessionPreset,
   sessionTitle,
   sessionsChangedMessage,
-  promptView,
+  promptLookup,
   tokenRequestsSameOrigin,
   tokensEqual,
   toolCallForId,
@@ -2719,10 +2720,10 @@ export function apply(ctx: Context, config?: Config): void {
 
       // Prompt-history navigation. Emacs keeps only the selected message id;
       // the host resolves that id (or its neighbour) against the current
-      // pending and committed views and returns the one prompt's text on
-      // demand. Identity comes from durable message ids, so the view can
-      // reorder or drop entries without retargeting a walk. Attachment bytes
-      // never travel here; only pending attachment display metadata does.
+      // pending and committed prompts and returns the one prompt's text on
+      // demand. Identity comes from durable message ids, so the history can
+      // reorder or drop entries without retargeting a walk. Attachment content
+      // never travels here; only pending attachment display metadata does.
       if (req.method === 'GET' && pathname === '/dsh-bridge/prompt') {
         try {
           const direction = url.searchParams.get('direction')
@@ -2740,14 +2741,14 @@ export function apply(ctx: Context, config?: Config): void {
             return
           }
           const target = await resolveTarget(url.searchParams.get('sessionId') ?? undefined)
-          const view = promptView(
+          const lookup = promptLookup(
             userPromptItems(target.agent.session.deriveMessages()),
             pendingPrompts(target.agent.inbox),
             { direction, ...(id === null ? {} : { id }) },
           )
           sendJson(res, 200, {
             sessionId: String(target.session.id),
-            ...view,
+            ...lookup,
           })
         } catch (error: unknown) {
           sendBridgeError(res, error)

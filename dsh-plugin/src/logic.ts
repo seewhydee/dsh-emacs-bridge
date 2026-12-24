@@ -3083,7 +3083,7 @@ export function pendingPrompts(inbox: {
   return pending
 }
 
-/** One prompt as a history view reports it; text is never cached by Emacs. */
+/** One prompt as a prompt-history lookup reports it; Emacs never caches the text. */
 export interface PromptEntry {
   readonly id: string
   readonly text: string
@@ -3092,42 +3092,42 @@ export interface PromptEntry {
   readonly attachments?: readonly PendingPromptAttachment[]
 }
 
-/** Which prompt a history walk asks the host to resolve. */
+/** Which way a prompt-history lookup moves. */
 export type PromptDirection = 'older' | 'newer' | 'self'
 
 /**
- * The outcome of resolving a prompt history view. `at-start` and `at-end`
- * mean the named current prompt still exists but there is no prompt further
- * in that direction; `gone` means the named id is no longer in the view.
+ * The outcome of a prompt-history lookup. `at-start` and `at-end` mean the
+ * named current prompt still exists but there is no prompt further in that
+ * direction; `gone` means the named id is no longer in the history.
  */
-export type PromptViewResult = 'found' | 'at-start' | 'at-end' | 'gone' | 'empty'
+export type PromptLookupResult = 'found' | 'at-start' | 'at-end' | 'gone' | 'empty'
 
-/** One resolved history view: the target (or current) prompt and its place. */
-export interface PromptView {
-  readonly result: PromptViewResult
+/** One prompt-history lookup: the target (or current) prompt and its place. */
+export interface PromptLookup {
+  readonly result: PromptLookupResult
   readonly prompt?: PromptEntry
   /** Zero-based position in pending-then-committed order. */
   readonly index?: number
   readonly total: number
-  /** Queued prompts in the same pending view, for the history badge. */
+  /** Pending prompts queued for a later turn, for the history badge. */
   readonly queued: number
 }
 
 /**
- * Resolve a prompt-history view from the session's committed prompts (oldest
+ * Resolve a prompt-history position from the session's committed prompts (oldest
  * first) and live pending queue. Pending entries come first in action order,
  * then committed prompts newest first; a pending id shadows its committed
  * copy. The caller names the current id and direction, so ordering changes
  * never retarget the walk, and no prompt text is kept client-side.
  *
  * Without an id, only `older` is meaningful: it selects the newest prompt to
- * begin a walk. An id that is not in the current view resolves to `gone`.
+ * begin a walk. An id that is not in the current history resolves to `gone`.
  */
-export function promptView(
+export function promptLookup(
   committed: readonly UserPromptItem[],
   pending: readonly PendingPrompt[],
   query: { readonly id?: string; readonly direction: PromptDirection },
-): PromptView {
+): PromptLookup {
   const pendingIds = new Set(pending.map(entry => entry.id))
   const entries: PromptEntry[] = [
     ...pending.map(entry => ({
@@ -3143,7 +3143,7 @@ export function promptView(
   ]
   const total = entries.length
   const queued = pending.filter(entry => entry.placement === 'queued').length
-  const viewAt = (index: number, result: PromptViewResult): PromptView => ({
+  const lookupAt = (index: number, result: PromptLookupResult): PromptLookup => ({
     result,
     prompt: entries[index],
     index,
@@ -3154,20 +3154,20 @@ export function promptView(
   if (query.id === undefined) {
     if (total === 0) return { result: 'empty', total, queued }
     return query.direction === 'older'
-      ? viewAt(0, 'found')
+      ? lookupAt(0, 'found')
       : { result: 'gone', total, queued }
   }
   const index = entries.findIndex(entry => entry.id === query.id)
   if (index === -1) return { result: 'gone', total, queued }
-  if (query.direction === 'self') return viewAt(index, 'found')
+  if (query.direction === 'self') return lookupAt(index, 'found')
   if (query.direction === 'older') {
     return index === total - 1
-      ? viewAt(index, 'at-start')
-      : viewAt(index + 1, 'found')
+      ? lookupAt(index, 'at-start')
+      : lookupAt(index + 1, 'found')
   }
   return index === 0
-    ? viewAt(index, 'at-end')
-    : viewAt(index - 1, 'found')
+    ? lookupAt(index, 'at-end')
+    : lookupAt(index - 1, 'found')
 }
 
 /**

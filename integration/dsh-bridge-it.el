@@ -643,18 +643,18 @@ host resumed it: the roster still lists it and a second turn completes."
 (defun dsh-bridge-it--prompt-entries (session-id)
   "Return SESSION-ID's visible history prompts, newest first, from /prompt."
   (let ((entries nil)
-	(view (dsh-bridge-it--get
-	       (format "/dsh-bridge/prompt?direction=older&sessionId=%s"
-		       (url-hexify-string session-id)))))
-    (while (and view (equal (alist-get 'result view) "found"))
-      (let ((prompt (alist-get 'prompt view)))
+	(lookup (dsh-bridge-it--get
+		 (format "/dsh-bridge/prompt?direction=older&sessionId=%s"
+			 (url-hexify-string session-id)))))
+    (while (and lookup (equal (alist-get 'result lookup) "found"))
+      (let ((prompt (alist-get 'prompt lookup)))
 	(push prompt entries)
-	(if (and (numberp (alist-get 'index view))
-		 (numberp (alist-get 'total view))
-		 (= (alist-get 'index view)
-		    (1- (alist-get 'total view))))
-	    (setq view nil)
-	  (setq view
+	(if (and (numberp (alist-get 'index lookup))
+		 (numberp (alist-get 'total lookup))
+		 (= (alist-get 'index lookup)
+		    (1- (alist-get 'total lookup))))
+	    (setq lookup nil)
+	  (setq lookup
 		(dsh-bridge-it--get
 		 (format "/dsh-bridge/prompt?direction=older&sessionId=%s&id=%s"
 			 (url-hexify-string session-id)
@@ -1641,7 +1641,7 @@ the stream's connect, since the frames are not replayed."
 A hanging turn parks two queued prompts and one steering prompt; M-p from
 the draft reaches the prelude, C-c C-w withdraws the first queued prompt
 while keeping its text as the draft, and C-c C-t steers the second.  The
-host's /prompt views prove the exact occurrences were mutated."
+host's /prompt responses prove the exact occurrences were mutated."
   (dsh-bridge-it--with-fixture
     (dsh-bridge-it--script-mock (vector (list :kind "hang")))
     (let ((session-id (dsh-bridge-it--create-session

@@ -73,17 +73,17 @@ METADATA is a plist overriding the default position/total/queue metadata."
 	  (when position (list (cons 'position position)))
 	  (when attachments (list (cons 'attachments attachments)))))
 
-(defun dsh-bridge-test--prompt-view (result &optional prompt index total queued)
-  "Build a host prompt-view alist for RESULT."
+(defun dsh-bridge-test--prompt-lookup (result &optional prompt index total queued)
+  "Build a host prompt-lookup response body for RESULT."
   (append (list (cons 'result result)
 		(cons 'total (or total 0))
 		(cons 'queued (or queued 0)))
 	  (when prompt (list (cons 'prompt prompt)))
 	  (when index (list (cons 'index index)))))
 
-(defun dsh-bridge-test--prompt-response (view &optional session)
-  "Build a successful request result for VIEW, naming SESSION."
-  (cons 200 (cons (cons 'sessionId (or session "s1")) view)))
+(defun dsh-bridge-test--prompt-response (lookup &optional session)
+  "Build a successful request result for LOOKUP, naming SESSION."
+  (cons 200 (cons (cons 'sessionId (or session "s1")) lookup)))
 
 (defun dsh-bridge-test--prompt-query (path key)
   "Return the URL-decoded value of KEY in the prompt lookup PATH."
@@ -2090,25 +2090,25 @@ empty roster errors instead of yielding a follow-the-default binding."
   "M-p/M-n resolve each step and its text from the host by id."
   (let ((responses
 	 (list (dsh-bridge-test--prompt-response
-		(dsh-bridge-test--prompt-view
+		(dsh-bridge-test--prompt-lookup
 		 "found" (dsh-bridge-test--prompt-entry "n" "new") 0 3))
 	       (dsh-bridge-test--prompt-response
-		(dsh-bridge-test--prompt-view
+		(dsh-bridge-test--prompt-lookup
 		 "found" (dsh-bridge-test--prompt-entry "m" "mid") 1 3))
 	       (dsh-bridge-test--prompt-response
-		(dsh-bridge-test--prompt-view
+		(dsh-bridge-test--prompt-lookup
 		 "found" (dsh-bridge-test--prompt-entry "o" "old") 2 3))
 	       (dsh-bridge-test--prompt-response
-		(dsh-bridge-test--prompt-view
+		(dsh-bridge-test--prompt-lookup
 		 "at-start" (dsh-bridge-test--prompt-entry "o" "old") 2 3))
 	       (dsh-bridge-test--prompt-response
-		(dsh-bridge-test--prompt-view
+		(dsh-bridge-test--prompt-lookup
 		 "found" (dsh-bridge-test--prompt-entry "m" "mid") 1 3))
 	       (dsh-bridge-test--prompt-response
-		(dsh-bridge-test--prompt-view
+		(dsh-bridge-test--prompt-lookup
 		 "found" (dsh-bridge-test--prompt-entry "n" "new") 0 3))
 	       (dsh-bridge-test--prompt-response
-		(dsh-bridge-test--prompt-view
+		(dsh-bridge-test--prompt-lookup
 		 "at-end" (dsh-bridge-test--prompt-entry "n" "new") 0 3))))
 	(paths nil))
     (with-temp-buffer
@@ -2158,7 +2158,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 		 (lambda (_method path _payload)
 		   (should (equal path "/prompt?direction=older"))
 		   (dsh-bridge-test--prompt-response
-		    (dsh-bridge-test--prompt-view
+		    (dsh-bridge-test--prompt-lookup
 		     "found" (dsh-bridge-test--prompt-entry "n" "new") 0 1)
 		    "s1")))
 		((symbol-function 'dsh-bridge--refresh-prompt-metadata)
@@ -2177,7 +2177,7 @@ empty roster errors instead of yielding a follow-the-default binding."
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _)
 		   (dsh-bridge-test--prompt-response
-		    (dsh-bridge-test--prompt-view "empty"))))
+		    (dsh-bridge-test--prompt-lookup "empty"))))
 		((symbol-function 'message) #'ignore))
 	(dsh-bridge-prompt-previous-history)
 	(should-not dsh-bridge--prompt-session)
@@ -2209,7 +2209,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 		 (lambda (&rest _)
 		   (setq requests (1+ requests))
 		   (dsh-bridge-test--prompt-response
-		    (dsh-bridge-test--prompt-view
+		    (dsh-bridge-test--prompt-lookup
 		     "found" (dsh-bridge-test--prompt-entry "n" "new") 0 1)))))
 	(insert " edited")
 	(revert-buffer nil t)
@@ -2231,7 +2231,7 @@ empty roster errors instead of yielding a follow-the-default binding."
     (cl-letf (((symbol-function 'dsh-bridge--request)
 	       (lambda (&rest _)
 		 (dsh-bridge-test--prompt-response
-		  (dsh-bridge-test--prompt-view "gone" nil nil 2 1)))))
+		  (dsh-bridge-test--prompt-lookup "gone" nil nil 2 1)))))
       (dsh-bridge--prompt-walk-refresh "s1"))
     (should (equal (buffer-string) "vanished"))
     (should (null dsh-bridge--prompt-walk))
@@ -2254,7 +2254,7 @@ empty roster errors instead of yielding a follow-the-default binding."
     (should-not (buffer-modified-p))))
 
 (ert-deftest dsh-bridge-prompt-history-position ()
-  "The position comes from the last host view, without a request."
+  "The position comes from the last host lookup, without a request."
   (with-temp-buffer
     (dsh-bridge-prompt-mode)
     (setq-local dsh-bridge--prompt-session "s1")
@@ -2266,7 +2266,7 @@ empty roster errors instead of yielding a follow-the-default binding."
       (should (equal (dsh-bridge--prompt-history-position) " (2/3)")))))
 
 (ert-deftest dsh-bridge-prompt-pending-badge-and-header ()
-  "The pending badge uses host view metadata; header counts use the cache."
+  "The pending badge uses host lookup metadata; header counts use the cache."
   (let ((dsh-bridge--session-queue-counts '(("s1" . (2 . 1))))
 	(dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
 	(dsh-bridge--last-sent '(("s1" "mine" . 1.0))))
@@ -2319,7 +2319,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 		   (if (equal method "POST")
 		       (cons 200 '((accepted . t) (queued . 0) (steering . 1)))
 		     (dsh-bridge-test--prompt-response
-		      (dsh-bridge-test--prompt-view
+		      (dsh-bridge-test--prompt-lookup
 		       "found"
 		       (dsh-bridge-test--prompt-entry "m1" "text" "steering" nil nil)
 		       0 1 0))))))
@@ -2405,7 +2405,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 			   (cons 200 '((accepted . t) (queued . 1) (steering . 1)))
 			 (let ((id (dsh-bridge-test--prompt-query path "id")))
 			   (dsh-bridge-test--prompt-response
-			    (dsh-bridge-test--prompt-view
+			    (dsh-bridge-test--prompt-lookup
 			     "found"
 			     (if (equal id "m2")
 				 (dsh-bridge-test--prompt-entry
@@ -2447,7 +2447,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 		   (if (equal method "POST")
 		       (cons 200 '((accepted . t) (queued . 0) (steering . 0)))
 		     (dsh-bridge-test--prompt-response
-		      (dsh-bridge-test--prompt-view "gone")))))
+		      (dsh-bridge-test--prompt-lookup "gone")))))
 		((symbol-function 'yes-or-no-p) (lambda (_prompt) t)))
 	(dsh-bridge-prompt-withdraw))
       (should (equal (buffer-string) "withdraw me"))
@@ -2541,7 +2541,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 		 (should (equal (dsh-bridge-test--prompt-query path "direction")
 				"self"))
 		 (dsh-bridge-test--prompt-response
-		  (dsh-bridge-test--prompt-view
+		  (dsh-bridge-test--prompt-lookup
 		   "found"
 		   (dsh-bridge-test--prompt-entry "m1" "changed" "queued" 1 nil)
 		   1 2 2)))))
@@ -2575,7 +2575,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 			 (should (equal (dsh-bridge-test--prompt-query path "id")
 					"p"))
 			 (dsh-bridge-test--prompt-response
-			  (dsh-bridge-test--prompt-view
+			  (dsh-bridge-test--prompt-lookup
 			   "found"
 			   (dsh-bridge-test--prompt-entry "p" "peer history")
 			   1 2 0)))))
@@ -15995,8 +15995,8 @@ reopening."
   (dsh-bridge-test--kill-prompt-buffer))
 
 (ert-deftest dsh-bridge-prompt-reuses-pristine-history ()
-  "A pristine history view with no unsent text is reusable and retargeted,
-with its old history text erased."
+  "A pristine buffer showing history and holding no unsent text is reusable
+and retargeted, with its old history text erased."
   (dsh-bridge-test--kill-prompt-buffer)
   (cl-letf (((symbol-function 'dsh-bridge--refresh-prompt-metadata) #'ignore))
     (let ((buf (dsh-bridge--prompt-buffer "s1")))
@@ -16114,7 +16114,7 @@ buffer resolving to the same session keeps its walk and stash."
 		       (lambda (_method path _payload)
 			 (should (equal (dsh-bridge-test--prompt-query path "id") "p"))
 			 (dsh-bridge-test--prompt-response
-			  (dsh-bridge-test--prompt-view
+			  (dsh-bridge-test--prompt-lookup
 			   "found"
 			   (dsh-bridge-test--prompt-entry "p" "peer history")
 			   1 2 0))))
