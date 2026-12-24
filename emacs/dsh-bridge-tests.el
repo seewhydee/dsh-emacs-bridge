@@ -90,6 +90,18 @@ METADATA is a plist overriding the default position/total/queue metadata."
   (when (string-match (concat "[?&]" (regexp-quote key) "=\\([^&]+\\)") path)
     (url-unhex-string (match-string 1 path))))
 
+(defun dsh-bridge-test--prompt-menu-enabled-p (command)
+  "Whether COMMAND's item in the DSH-Prompt menu is enabled here."
+  (let ((item (seq-find (lambda (entry)
+			  (and (consp entry)
+			       (eq (nth 1 entry) 'menu-item)
+			       (eq (nth 3 entry) command)))
+			(cdr dsh-bridge-prompt-menu))))
+    (unless item
+      (error "No DSH-Prompt menu item for %s" command))
+    (let ((enable (plist-get (nthcdr 4 item) :enable)))
+      (if enable (eval enable t) t))))
+
 (ert-deftest dsh-bridge-extra-headers-with-token ()
   (dsh-bridge-test--with-token-file "secret"
     (should (equal (dsh-bridge--extra-headers nil)
@@ -2278,9 +2290,12 @@ empty roster errors instead of yielding a follow-the-default binding."
        "s1" "m1" nil
        :position 1 :total 3 :queued 2
        :placement "queued" :queue-position 1 :attachment-count 1)
-      (should (equal (substring-no-properties
-		      (dsh-bridge--prompt-history-position))
-		     " (2/3 · queued 1/2)"))
+      (let ((hist (dsh-bridge--prompt-history-position)))
+	(should (equal (substring-no-properties hist)
+		       " (2/3 · queued 1/2)"))
+	(should (eq (get-text-property (string-match "queued" hist)
+				       'face hist)
+		    'dsh-bridge-queue-face)))
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _) (error "header must not perform HTTP"))))
 	(let ((header (dsh-bridge--prompt-header-line)))
@@ -2350,8 +2365,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 			   (list "GET"
 				 "/prompt?direction=self&sessionId=s1&id=m1"
 				 nil))))
-      (should (equal (alist-get 'placement
-				(dsh-bridge--prompt-current-pending))
+      (should (equal (plist-get dsh-bridge--prompt-walk :placement)
 		     "steering"))
       (should (equal (cdr (assoc "s1" dsh-bridge--session-queue-counts))
 		     '(0 . 1)))
@@ -2389,8 +2403,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 		 (cons 409 '((error . "queued item is no longer pending"))))))
       (dsh-bridge-prompt-steer))
     (should (equal (buffer-string) "text"))
-    (should (equal (alist-get 'placement
-			      (dsh-bridge--prompt-current-pending))
+    (should (equal (plist-get dsh-bridge--prompt-walk :placement)
 		   "queued"))))
 
 (ert-deftest dsh-bridge-prompt-steer-keeps-peer-walks ()
@@ -2476,7 +2489,7 @@ empty roster errors instead of yielding a follow-the-default binding."
 		     '(0 . 0))))))
 
 (ert-deftest dsh-bridge-prompt-withdraw-confirms-attachment-loss ()
-  "The confirmation names the selected prompt's attachment count."
+  "The confirmation warns that the selected prompt's attachments are lost."
   (let ((asked nil))
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
@@ -2489,8 +2502,8 @@ empty roster errors instead of yielding a follow-the-default binding."
 		((symbol-function 'dsh-bridge--request)
 		 (lambda (&rest _) (error "declining must not post"))))
 	(dsh-bridge-prompt-withdraw))
-      (should (string-match-p "with 1 attachment" asked))
-      (should (string-match-p "will be discarded" asked)))))
+      (should (string-match-p "Attachment will be discarded" asked))
+      (should (string-match-p "Withdraw this prompt" asked)))))
 
 (ert-deftest dsh-bridge-prompt-withdraw-stale-keeps-entry ()
   "A 409 from the host leaves the walk and text untouched."
@@ -2508,8 +2521,7 @@ empty roster errors instead of yielding a follow-the-default binding."
       (dsh-bridge-prompt-withdraw))
     (should (equal (buffer-string) "text"))
     (should (equal (plist-get dsh-bridge--prompt-walk :id) "m1"))
-    (should (equal (alist-get 'placement
-			      (dsh-bridge--prompt-current-pending))
+    (should (equal (plist-get dsh-bridge--prompt-walk :placement)
 		   "queued"))))
 
 (ert-deftest dsh-bridge-send-and-exit-refuses-pending ()
@@ -2611,28 +2623,42 @@ empty roster errors instead of yielding a follow-the-default binding."
       (kill-buffer sender))))
 
 (ert-deftest dsh-bridge-prompt-menu-enable-states ()
-  "The prompt menu derives queue actions from the walk's pending metadata."
+  "The prompt menu's enable forms follow the walk's placement."
   (with-temp-buffer
     (dsh-bridge-prompt-mode)
     (setq-local dsh-bridge--prompt-session "s1")
     (insert "draft")
-    (should-not (dsh-bridge--menu-prompt-pending))
+    (should (dsh-bridge-test--prompt-menu-enabled-p 'dsh-bridge-send))
+    (should (dsh-bridge-test--prompt-menu-enabled-p 'dsh-bridge-send-and-exit))
+    (should-not (dsh-bridge-test--prompt-menu-enabled-p
+		 'dsh-bridge-prompt-steer))
+    (should-not (dsh-bridge-test--prompt-menu-enabled-p
+		 'dsh-bridge-prompt-withdraw))
     (should (dsh-bridge--menu-prompt-previous-enabled))
     (should-not (dsh-bridge--menu-prompt-next-enabled))
     (dsh-bridge-test--install-walk
      "s1" "m1" nil :placement "queued" :queue-position 1)
     (set-buffer-modified-p nil)
-    (should (dsh-bridge--menu-prompt-pending))
+    (should-not (dsh-bridge-test--prompt-menu-enabled-p 'dsh-bridge-send))
+    (should-not (dsh-bridge-test--prompt-menu-enabled-p
+		 'dsh-bridge-send-and-exit))
     (should (dsh-bridge--menu-prompt-next-enabled))
-    (should (dsh-bridge--menu-prompt-steer-enabled))
-    (should (dsh-bridge--menu-prompt-withdraw-enabled))
+    (should (dsh-bridge-test--prompt-menu-enabled-p
+	     'dsh-bridge-prompt-steer))
+    (should (dsh-bridge-test--prompt-menu-enabled-p
+	     'dsh-bridge-prompt-withdraw))
     (dsh-bridge-test--install-walk "s1" "m2" nil :placement "steering")
-    (should-not (dsh-bridge--menu-prompt-steer-enabled))
-    (should (dsh-bridge--menu-prompt-withdraw-enabled))
+    (should-not (dsh-bridge-test--prompt-menu-enabled-p
+		 'dsh-bridge-prompt-steer))
+    (should (dsh-bridge-test--prompt-menu-enabled-p
+	     'dsh-bridge-prompt-withdraw))
     (dsh-bridge-test--install-walk "s1" "c1" nil)
-    (should-not (dsh-bridge--menu-prompt-pending))
-    (should-not (dsh-bridge--menu-prompt-steer-enabled))
-    (should-not (dsh-bridge--menu-prompt-withdraw-enabled))))
+    (should (dsh-bridge-test--prompt-menu-enabled-p 'dsh-bridge-send))
+    (should (dsh-bridge-test--prompt-menu-enabled-p 'dsh-bridge-send-and-exit))
+    (should-not (dsh-bridge-test--prompt-menu-enabled-p
+		 'dsh-bridge-prompt-steer))
+    (should-not (dsh-bridge-test--prompt-menu-enabled-p
+		 'dsh-bridge-prompt-withdraw))))
 
 (ert-deftest dsh-bridge-send-text-tracks-last-sent-without-prompt-cache ()
   "A successful send records the local last-sent marker only."

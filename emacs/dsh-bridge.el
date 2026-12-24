@@ -2403,11 +2403,24 @@ variable is updated by `dsh-bridge--prompt-record-sent'.")
 (defvar-local dsh-bridge--prompt-walk nil
   "Prompt history-walking data for the current DSH-Prompt buffer.
 This is nil if the buffer holds a draft, rather than showing history.
-Otherwise, it is a plist with keys `:session' (the resolved session ID),
-`:id' (the durable id of the prompt being shown), `:draft' (the draft
-stashed when the walk began), and the following host-reported
-metadata (as display snapshots only): `:position', `:total', `:queued',
-`:placement', `:queue-position', and `:attachment-count'.")
+Otherwise, it is a plist with these keys:
+
+- `:session': the resolved session ID.
+- `:id': the durable id of the prompt being shown.
+- `:draft': the draft stashed when the walk began (a string, possibly
+  empty).
+- `:position': 0-based index of the current prompt in the history.
+- `:total': total number of prompts in the history.
+- `:queued': number of pending prompts queued for a later turn.
+- `:placement': \"steering\" if this is a steering prompt, \"queued\" if
+  a queued prompt, or nil if it is committed (i.e., non-pending).
+- `:queue-position': 1-based position among the pending queued prompts,
+  or nil if this is not a queued prompt.
+- `:attachment-count': the number of attachments on the shown prompt
+  (0 when it has none or is not pending).
+
+The fields from `:position' onward are host-reported display snapshots
+from the last lookup.")
 
 (defun dsh-bridge--prompt-display-target ()
   "Return (SESSION . KIND) naming the current DSH-Prompt buffer's target.
@@ -2537,38 +2550,6 @@ headers, and return t.  Otherwise, do nothing and return nil."
       (dsh-bridge--header-refresh)
       t)))
 
-(defun dsh-bridge--prompt-current-pending ()
-  "Return the pending metadata of the prompt shown by the current walk.
-This is an entry-shaped alist for the header and menu, assembled from the
-host's last lookup of the selected prompt; nil for a draft or a committed
-prompt."
-  (when-let* ((walk dsh-bridge--prompt-walk)
-	      (placement (plist-get walk :placement)))
-    (append
-     (list (cons 'id (plist-get walk :id))
-	   (cons 'placement placement)
-	   (cons 'attachments
-		 (make-list (or (plist-get walk :attachment-count) 0) nil)))
-     (when-let* ((position (plist-get walk :queue-position)))
-       (list (cons 'position position))))))
-
-(defun dsh-bridge--prompt-pending-label ()
-  "Return the pending entry label for the DSH-Prompt header-line."
-  (when-let* ((walk dsh-bridge--prompt-walk)
-	      (placement (plist-get walk :placement)))
-    (let* ((queued (or (plist-get walk :queued) 0))
-	   (position (plist-get walk :queue-position))
-	   (name (if (equal placement "steering") "steering" "queued")))
-      (propertize
-       (concat name
-	       (if (and (equal placement "queued")
-			(integerp position)
-			(> queued 1)
-			(> position 0))
-		   (format " %d/%d" position queued)
-		 ""))
-       'face 'dsh-bridge-queue-face))))
-
 (defun dsh-bridge--prompt-history-position ()
   "Return a history indicator string for a DSH-Prompt buffer.
 If the current DSH-Prompt buffer contains a historical prompt, this
@@ -2583,11 +2564,25 @@ not contact the host."
 	     (integerp (plist-get walk :position))
 	     (integerp (plist-get walk :total))
 	     (> (plist-get walk :total) 0))
-	(let ((label (dsh-bridge--prompt-pending-label)))
+	;; The pending label is nil, "steering", or "queued k/p".
+	(let ((label
+	       (pcase (plist-get walk :placement)
+		 ("steering" "steering")
+		 ("queued"
+		  (let* ((queued (plist-get walk :queued))
+			 (position (plist-get walk :queue-position)))
+		    (if (and (integerp queued) (> queued 1)
+			     (integerp position) (> position 0))
+			(format "queued %d/%d" position queued)
+		      "queued"))))))
 	  (format " (%d/%d%s)"
 		  (1+ (plist-get walk :position))
 		  (plist-get walk :total)
-		  (if label (concat " · " label) "")))
+		  (if label
+		      (concat " · "
+			      (propertize label
+					  'face 'dsh-bridge-queue-face))
+		    "")))
       "")))
 
 (defun dsh-bridge--prompt-display-text (text)
@@ -2726,18 +2721,6 @@ occurrence is addressed even when another prompt has identical text."
 		   (format "queue action failed (HTTP %s)" status)))
       nil))))
 
-(defun dsh-bridge--prompt-walk-refresh-current (&optional quiet)
-  "Refresh the current walk from the host without changing buffer text.
-On a gone prompt, preserve the visible text as a draft and end the walk.
-QUIET suppresses lookup failure messages."
-  (when-let* ((walk dsh-bridge--prompt-walk)
-	      (id (plist-get walk :id)))
-    (when-let* ((lookup (dsh-bridge--prompt-lookup
-			 (plist-get walk :session) id "self" quiet)))
-      (pcase (alist-get 'result lookup)
-	("found" (dsh-bridge--prompt-walk-set-display lookup))
-	("gone" (dsh-bridge--prompt-walk-gone))))))
-
 (defun dsh-bridge--prompt-walking-buffers-for (session-id)
   "Return every live DSH-Prompt buffer walking a prompt in SESSION-ID."
   (seq-filter (lambda (buffer)
@@ -2753,7 +2736,14 @@ This never rewrites a buffer's text; it only updates destination metadata
 or preserves the text as a draft when the selected prompt is gone."
   (dolist (buffer (dsh-bridge--prompt-walking-buffers-for session-id))
     (with-current-buffer buffer
-      (ignore-errors (dsh-bridge--prompt-walk-refresh-current quiet))))
+      (when-let* ((walk dsh-bridge--prompt-walk)
+		  (id (plist-get walk :id))
+		  (lookup (ignore-errors
+			    (dsh-bridge--prompt-lookup
+			     (plist-get walk :session) id "self" quiet))))
+	(pcase (alist-get 'result lookup)
+	  ("found" (dsh-bridge--prompt-walk-set-display lookup))
+	  ("gone" (dsh-bridge--prompt-walk-gone))))))
   (dsh-bridge--header-refresh))
 
 (defun dsh-bridge--prompt-walk-refresh (session-id)
@@ -2820,19 +2810,11 @@ buffer and its text untouched."
     (unless (stringp item-id)
       (user-error "Queued prompt has no message id"))
     (when (yes-or-no-p
-	   (format "Withdraw this %s prompt%s? %s%s"
-		   (if (equal placement "steering") "steering" "queued")
-		   (if (> count 0)
-		       (format " with %d attachment%s"
-			       count (if (= count 1) "" "s"))
-		     "")
-		   (if (string-empty-p (buffer-string))
-		       "There is no prompt text to keep. "
-		     "The buffer text stays as a draft. ")
+	   (format "Withdraw this prompt? %s"
 		   (cond
 		    ((= count 0) "")
-		    ((= count 1) "The attachment will be discarded. ")
-		    (t "The attachments will be discarded. "))))
+		    ((= count 1) "(Attachment will be discarded.) ")
+		    (t "(Attachments will be discarded.) "))))
       (when-let* ((response
 		   (dsh-bridge--prompt-queue-mutate session item-id "remove")))
 	(dsh-bridge--queue-counts-store session response)
@@ -5824,8 +5806,8 @@ draft."
   (interactive "P")
   (unless (derived-mode-p 'dsh-bridge-prompt-mode)
     (user-error "Not in a DSH-Prompt buffer"))
-  (when (dsh-bridge--prompt-current-pending)
-    (user-error "Prompt is still queued; use C-c C-t to steer or C-c C-w to withdraw"))
+  (when (plist-get dsh-bridge--prompt-walk :placement)
+    (user-error "Prompt is still queued"))
   ;; Let the hook adjust or veto the prompt before it is captured.
   (run-hooks 'dsh-bridge-prompt-send-hook)
   (let* ((target (dsh-bridge--effective-session))
@@ -8127,7 +8109,7 @@ buffer itself."
 	   (queue (and session (dsh-bridge--header-queue-cells session)))
 	   (compacting (and session (dsh-bridge--header-compacting-cell session)))
 	   ;; "sent" would contradict the pending badge on a queued prompt.
-	   (sent (unless (dsh-bridge--prompt-current-pending)
+	   (sent (unless (plist-get dsh-bridge--prompt-walk :placement)
 		   (dsh-bridge--prompt-sent-marker session)))
 	   (hist (dsh-bridge--prompt-history-position))
 	   (suffix (concat qualifier hist))
@@ -8255,11 +8237,6 @@ FORCE argument of `dsh-bridge-stop-session'."
       (dsh-bridge-stop-session force (dsh-bridge--effective-session))
     (dsh-bridge-erase-prompt)))
 
-(defun dsh-bridge--menu-prompt-pending ()
-  "The pending queue entry shown in the current DSH-Prompt walk, or nil."
-  (and (derived-mode-p 'dsh-bridge-prompt-mode)
-       (dsh-bridge--prompt-current-pending)))
-
 (defun dsh-bridge--menu-prompt-previous-enabled ()
   "Whether the Previous Prompt menu item can act.
 A modified history entry blocks the walk, as `M-p' does."
@@ -8271,24 +8248,14 @@ There is no newer prompt at a draft, and a modified entry blocks the walk."
   (and dsh-bridge--prompt-walk
        (not (buffer-modified-p))))
 
-(defun dsh-bridge--menu-prompt-steer-enabled ()
-  "Whether the Steer Queued Prompt menu item can act.
-Only a queued (not already steering) pending entry is steerable."
-  (let ((entry (dsh-bridge--menu-prompt-pending)))
-    (and entry (equal (alist-get 'placement entry) "queued"))))
-
-(defun dsh-bridge--menu-prompt-withdraw-enabled ()
-  "Whether the Withdraw Queued Prompt menu item can act."
-  (and (dsh-bridge--menu-prompt-pending) t))
-
 (easy-menu-define dsh-bridge-prompt-menu dsh-bridge-prompt-mode-map
   "Menu bar menu for the DSH-Prompt buffer."
   `("DSH Bridge"
     ["Send" dsh-bridge-send-and-exit
-     :enable (not (dsh-bridge--menu-prompt-pending))
+     :enable (null (plist-get dsh-bridge--prompt-walk :placement))
      :help "Send the whole buffer to DSH and bury the prompt buffer"]
     ["Send and Stay" dsh-bridge-send
-     :enable (not (dsh-bridge--menu-prompt-pending))
+     :enable (null (plist-get dsh-bridge--prompt-walk :placement))
      :help "Send the whole buffer to DSH and stay in the prompt buffer"]
     ["Erase Prompt" dsh-bridge-erase-prompt
      :enable (> (buffer-size) 0)
@@ -8330,11 +8297,11 @@ Only a queued (not already steering) pending entry is steerable."
     "---"
     ["Steer Queued Prompt" dsh-bridge-prompt-steer
      :keys "C-c C-t"
-     :enable (dsh-bridge--menu-prompt-steer-enabled)
+     :enable (equal (plist-get dsh-bridge--prompt-walk :placement) "queued")
      :help "Steer the queued prompt shown into the running turn"]
     ["Withdraw Queued Prompt" dsh-bridge-prompt-withdraw
      :keys "C-c C-w"
-     :enable (dsh-bridge--menu-prompt-withdraw-enabled)
+     :enable (plist-get dsh-bridge--prompt-walk :placement)
      :help "Withdraw the pending prompt shown, keeping its text as a draft"]
     "---"
     ["Pin Target…" dsh-bridge-pin-target
