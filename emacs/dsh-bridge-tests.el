@@ -90,6 +90,13 @@ METADATA is a plist overriding the default position/total/queue metadata."
   (when (string-match (concat "[?&]" (regexp-quote key) "=\\([^&]+\\)") path)
     (url-unhex-string (match-string 1 path))))
 
+(defun dsh-bridge-test--mark-prompt-sent (session-id)
+  "Record the current buffer's contents as sent to SESSION-ID."
+  (setq-local dsh-bridge--prompt-sent
+	      (list :session session-id
+		    :time (float-time)
+		    :tick (buffer-chars-modified-tick))))
+
 (defun dsh-bridge-test--prompt-menu-enabled-p (command)
   "Whether COMMAND's item in the DSH-Prompt menu is enabled here."
   (let ((item (seq-find (lambda (entry)
@@ -1342,7 +1349,6 @@ neither, the send is still reported but no session state is touched."
   (dsh-bridge-test--with-prompt-session "s1"
     (let ((dsh-bridge--session-status nil)
           (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
-          (dsh-bridge--last-sent nil)
           (sent 'uncalled)
           (msg nil))
       (cl-letf (((symbol-function 'dsh-bridge--http)
@@ -2280,12 +2286,12 @@ empty roster errors instead of yielding a follow-the-default binding."
 (ert-deftest dsh-bridge-prompt-pending-badge-and-header ()
   "The pending badge uses host lookup metadata; header counts use the cache."
   (let ((dsh-bridge--session-queue-counts '(("s1" . (2 . 1))))
-	(dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
-	(dsh-bridge--last-sent '(("s1" "mine" . 1.0))))
+	(dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t)))))
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
       (setq-local dsh-bridge--prompt-session "s1")
       (insert "mine")
+      (dsh-bridge-test--mark-prompt-sent "s1")
       (dsh-bridge-test--install-walk
        "s1" "m1" nil
        :position 1 :total 3 :queued 2
@@ -2469,10 +2475,10 @@ empty roster errors instead of yielding a follow-the-default binding."
     (setq-local dsh-bridge--prompt-session "s1")
     (insert "withdraw me")
     (set-buffer-modified-p nil)
+    (dsh-bridge-test--mark-prompt-sent "s1")
     (dsh-bridge-test--install-walk
      "s1" "m1" nil :placement "queued" :queue-position 1 :queued 1)
-    (let ((dsh-bridge--session-queue-counts '(("s1" . (1 . 0))))
-	  (dsh-bridge--last-sent '(("s1" "withdraw me" . 1.0))))
+    (let ((dsh-bridge--session-queue-counts '(("s1" . (1 . 0)))))
       (cl-letf (((symbol-function 'dsh-bridge--request)
 		 (lambda (method _path _payload)
 		   (if (equal method "POST")
@@ -2484,7 +2490,7 @@ empty roster errors instead of yielding a follow-the-default binding."
       (should (equal (buffer-string) "withdraw me"))
       (should (null dsh-bridge--prompt-walk))
       (should (buffer-modified-p))
-      (should (null (assoc "s1" dsh-bridge--last-sent)))
+      (should (null dsh-bridge--prompt-sent))
       (should (equal (cdr (assoc "s1" dsh-bridge--session-queue-counts))
 		     '(0 . 0))))))
 
@@ -2582,46 +2588,6 @@ empty roster errors instead of yielding a follow-the-default binding."
     (should (equal (plist-get dsh-bridge--prompt-walk :draft) "draft"))
     (should-not (buffer-modified-p))))
 
-(ert-deftest dsh-bridge-prompt-record-sent-preserves-peer-walk ()
-  "A send resets only the sender; peer walks survive host refresh."
-  (let ((peer (generate-new-buffer "*peer-sent*"))
-	(sender (generate-new-buffer "*sender-sent*")))
-    (unwind-protect
-	(progn
-	  (with-current-buffer peer
-	    (dsh-bridge-prompt-mode)
-	    (setq-local dsh-bridge--prompt-session "s1")
-	    (insert "peer history")
-	    (set-buffer-modified-p nil)
-	    (dsh-bridge-test--install-walk "s1" "p" "peer stash"))
-	  (with-current-buffer sender
-	    (dsh-bridge-prompt-mode)
-	    (setq-local dsh-bridge--prompt-session "s1")
-	    (insert "hello")
-	    (dsh-bridge-test--install-walk "s1" "s" "sender stash"))
-	  (let ((dsh-bridge--last-sent nil))
-	    (cl-letf (((symbol-function 'dsh-bridge--request)
-		       (lambda (_method path _payload)
-			 (should (equal (dsh-bridge-test--prompt-query path "id")
-					"p"))
-			 (dsh-bridge-test--prompt-response
-			  (dsh-bridge-test--prompt-lookup
-			   "found"
-			   (dsh-bridge-test--prompt-entry "p" "peer history")
-			   1 2 0)))))
-	      (dsh-bridge--prompt-record-sent "s1" "hello" sender)))
-	  (with-current-buffer sender
-	    (should (null dsh-bridge--prompt-walk)))
-	  (with-current-buffer peer
-	    (should (equal (buffer-string) "peer history"))
-	    (should (equal (plist-get dsh-bridge--prompt-walk :id) "p"))
-	    (should (equal (plist-get dsh-bridge--prompt-walk :draft)
-			   "peer stash"))
-	    (should-not (buffer-modified-p)))
-	  (should (equal (caar dsh-bridge--last-sent) "s1")))
-      (kill-buffer peer)
-      (kill-buffer sender))))
-
 (ert-deftest dsh-bridge-prompt-menu-enable-states ()
   "The prompt menu's enable forms follow the walk's placement."
   (with-temp-buffer
@@ -2660,16 +2626,22 @@ empty roster errors instead of yielding a follow-the-default binding."
     (should-not (dsh-bridge-test--prompt-menu-enabled-p
 		 'dsh-bridge-prompt-withdraw))))
 
-(ert-deftest dsh-bridge-send-text-tracks-last-sent-without-prompt-cache ()
-  "A successful send records the local last-sent marker only."
-  (let ((dsh-bridge-pinned-target "s1")
-	(dsh-bridge--last-sent nil))
-    (cl-letf (((symbol-function 'dsh-bridge--http)
-	       (lambda (&rest _)
-		 (list nil "{\"ok\":true,\"sessionId\":\"s1\"}" 200))))
-      (dsh-bridge-send-text "hello"))
-    (should (equal (car (cdr (assoc "s1" dsh-bridge--last-sent)))
-		   "hello"))))
+(ert-deftest dsh-bridge-send-records-buffer-local-sent-state ()
+  "A successful send records the buffer-local sent state for the target."
+  (dsh-bridge-test--with-prompt-session "s1"
+    (let ((dsh-bridge--session-status nil)
+	  (dsh-bridge--sessions-cache nil)
+	  (dsh-bridge-prompt-resend-confirm nil))
+      (insert "hello")
+      (cl-letf (((symbol-function 'dsh-bridge--http)
+		 (lambda (&rest _)
+		   (list nil "{\"ok\":true,\"sessionId\":\"s1\"}" 200)))
+		((symbol-function 'message) #'ignore))
+	(dsh-bridge-send))
+      (should (equal (plist-get dsh-bridge--prompt-sent :session) "s1"))
+      (should (string-match-p "sent" (dsh-bridge--prompt-sent-marker "s1")))
+      (should (eql (plist-get dsh-bridge--prompt-sent :tick)
+		   (buffer-chars-modified-tick))))))
 
 
 ;;; The view buffers
@@ -8120,23 +8092,44 @@ The segment is a cell like any other; passing it as a bare string made
 
 (ert-deftest dsh-bridge-prompt-sent-marker ()
   "The prompt header's `✓ sent' marker appears after a send and clears on edit."
-  (let ((dsh-bridge--last-sent '(("s1" . ("hello" . 1234567.0)))))
-    (with-temp-buffer
-      (dsh-bridge-prompt-mode)
-      (setq-local dsh-bridge--prompt-session "s1")
-      (erase-buffer)
-      (insert "hello")
-      (should (string-match-p "sent" (dsh-bridge--prompt-sent-marker "s1")))
-      (erase-buffer)
-      (insert "hello!")
-      (should (equal (dsh-bridge--prompt-sent-marker "s1") "")))))
+  (with-temp-buffer
+    (dsh-bridge-prompt-mode)
+    (setq-local dsh-bridge--prompt-session "s1")
+    (insert "hello")
+    (dsh-bridge-test--mark-prompt-sent "s1")
+    (should (string-match-p "sent" (dsh-bridge--prompt-sent-marker "s1")))
+    (erase-buffer)
+    (insert "hello!")
+    (should (equal (dsh-bridge--prompt-sent-marker "s1") ""))
+    ;; A modified buffer never becomes sent again by matching the old text.
+    (erase-buffer)
+    (insert "hello")
+    (should (equal (dsh-bridge--prompt-sent-marker "s1") ""))))
+
+(ert-deftest dsh-bridge-prompt-sent-state-is-buffer-local ()
+  "The sent record applies only to the sending buffer and target session."
+  (let ((sender (generate-new-buffer "*sent-sender*"))
+	(peer (generate-new-buffer "*sent-peer*")))
+    (unwind-protect
+	(progn
+	  (dolist (buffer (list sender peer))
+	    (with-current-buffer buffer
+	      (dsh-bridge-prompt-mode)
+	      (setq-local dsh-bridge--prompt-session "s1")
+	      (insert "hello")))
+	  (with-current-buffer sender
+	    (dsh-bridge-test--mark-prompt-sent "s1")
+	    (should (string-match-p "sent" (dsh-bridge--prompt-sent-marker "s1")))
+	    (should (equal (dsh-bridge--prompt-sent-marker "s2") "")))
+	  (with-current-buffer peer
+	    (should (equal (dsh-bridge--prompt-sent-marker "s1") ""))))
+      (kill-buffer sender)
+      (kill-buffer peer))))
 
 (ert-deftest dsh-bridge-send-and-exit-resend-guard ()
-  "C-c C-c confirms before an identical re-send to the same session;
-declining aborts the send with a `user-error', and edited text sends
-without asking."
+  "C-c C-c confirms before an unchanged re-send from this buffer; declining
+aborts the send with a `user-error', and edited text sends without asking."
   (let ((dsh-bridge-prompt-resend-confirm t)
-        (dsh-bridge--last-sent '(("s1" . ("hello" . 1234567.0))))
         ;; The session reads idle, so the busy choice never prompts.
         (dsh-bridge--sessions-cache nil)
         (dsh-bridge--session-status nil)
@@ -8150,6 +8143,7 @@ without asking."
                  (lambda (&rest _) (setq asked t) nil)))
         ;; Identical text: the guard fires; declining aborts the send.
         (insert "hello")
+        (dsh-bridge-test--mark-prompt-sent "s1")
         (should-error (dsh-bridge-send-and-exit) :type 'user-error)
         (should asked)
         (should (null sent))
@@ -8163,12 +8157,11 @@ without asking."
 (ert-deftest dsh-bridge-send-and-exit-resend-guard-unbound ()
   "An unbound prompt buffer does not key the guard on a guessed session.
 The send leaves a nil target to the host, so a cached last-active id must not
-decide whether the identical-text confirmation fires."
+decide whether the unchanged-buffer confirmation fires."
   (let ((dsh-bridge-prompt-resend-confirm t)
         (dsh-bridge-pinned-target nil)
         (dsh-bridge--last-resolved-active '("s1" . "T"))
         (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
-        (dsh-bridge--last-sent '(("s1" . ("hello" . 1234567.0))))
         (asked nil) (sent nil))
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
@@ -8177,6 +8170,7 @@ decide whether the identical-text confirmation fires."
                 ((symbol-function 'y-or-n-p)
                  (lambda (&rest _) (setq asked t) nil)))
         (insert "hello")
+        (dsh-bridge-test--mark-prompt-sent "s1")
         (dsh-bridge-send-and-exit)
         (should-not asked)
         (should (equal sent "hello"))))))
@@ -8214,7 +8208,6 @@ and is skipped when the send fails."
         (dsh-bridge-send-while-running 'queue)
         (dsh-bridge--session-status nil)
         (dsh-bridge--sessions-cache nil)
-        (dsh-bridge--last-sent nil)
         (events nil))
     (let ((dsh-bridge-prompt-sent-hook
            (list (lambda ()
@@ -8253,7 +8246,6 @@ the buffer's binding after the send and MESSAGES the list of `message'
 strings it saw."
   (dsh-bridge-test--kill-prompt-buffer)
   (let ((dsh-bridge-prompt-resend-confirm nil)
-        (dsh-bridge--last-sent nil)
         (dsh-bridge--session-status nil)
         (dsh-bridge--sessions-cache nil)
         (dsh-bridge--session-models nil)
@@ -8312,7 +8304,6 @@ nothing was sent."
   (let ((mode 'none)
         (dsh-bridge-prompt-resend-confirm nil)
         (dsh-bridge-send-while-running (or option 'ask))
-        (dsh-bridge--last-sent nil)
         (dsh-bridge--session-status '(("s1" running . 1000)))
         (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
         (dsh-bridge--bridge-status-cache 'running))
@@ -8344,7 +8335,6 @@ the prompt untouched."
   (dsh-bridge-test--kill-prompt-buffer)
   (let ((sent nil)
         (dsh-bridge-prompt-resend-confirm nil)
-        (dsh-bridge--last-sent nil)
         (dsh-bridge--session-status '(("s1" running . 1000)))
         (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
         (dsh-bridge--bridge-status-cache 'running))
@@ -8371,7 +8361,6 @@ the prompt untouched."
   (dsh-bridge-test--kill-prompt-buffer)
   (let ((mode 'none)
         (dsh-bridge-prompt-resend-confirm nil)
-        (dsh-bridge--last-sent nil)
         (dsh-bridge--session-status nil)
         (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
         (dsh-bridge--bridge-status-cache 'running))
@@ -8443,19 +8432,20 @@ running status and the next send prompts."
         (dsh-bridge-send-text "two")))
     (should (eq (dsh-bridge--status-state "s1") 'idle))))
 
-(ert-deftest dsh-bridge-send-text-steer-tracks-last-sent ()
-  "A steered send records the local last-sent marker like a plain send."
-  (let ((dsh-bridge--last-sent nil)
-        (dsh-bridge--session-status nil)
-        (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t)))))
-    (cl-letf (((symbol-function 'dsh-bridge--http)
-               (lambda (&rest _)
-                 (list nil "{\"ok\":true,\"sessionId\":\"s1\"}" 200)))
-              ((symbol-function 'message) #'ignore))
-      (dsh-bridge-test--with-prompt-session "s1"
-        (dsh-bridge-send-text "hello" nil nil 'steer)))
-    (should (equal (car (cdr (assoc "s1" dsh-bridge--last-sent)))
-		   "hello"))))
+(ert-deftest dsh-bridge-steer-send-records-buffer-local-sent-state ()
+  "A steered send records the same buffer-local sent state as a plain send."
+  (dsh-bridge-test--with-prompt-session "s1"
+    (let ((dsh-bridge--session-status '(("s1" running . 1000)))
+	  (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
+	  (dsh-bridge-send-while-running 'steer)
+	  (dsh-bridge-prompt-resend-confirm nil))
+      (insert "hello")
+      (cl-letf (((symbol-function 'dsh-bridge--http)
+		 (lambda (&rest _)
+		   (list nil "{\"ok\":true,\"sessionId\":\"s1\"}" 200)))
+		((symbol-function 'message) #'ignore))
+	(dsh-bridge-send))
+      (should (string-match-p "sent" (dsh-bridge--prompt-sent-marker "s1"))))))
 
 (ert-deftest dsh-bridge-send-exit-pops-view ()
   "The send-and-exit success branch shows the output buffer in turn-following
@@ -8749,7 +8739,6 @@ selection moving during the send cannot strand the prompt on screen."
         (prompt (get-buffer-create dsh-bridge-prompt-buffer-name))
         (dsh-bridge-pinned-target nil)
         (dsh-bridge--last-resolved-active nil)
-        (dsh-bridge--last-sent nil)
         (dsh-bridge-prompt-resend-confirm nil)
         w1 w2)
     (unwind-protect
@@ -8940,7 +8929,6 @@ commits any text.  Resolving the question restores the placeholder."
 when the caches are empty."
   (let ((dsh-bridge--session-status nil)
         (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
-        (dsh-bridge--last-sent nil)
         (dsh-bridge--session-models
          '(("s1" (current . ((provider . "p") (model . "m")))
             (groups . (((id . "p") (name . "P")
@@ -8971,7 +8959,6 @@ when the caches are empty."
          '(((id . "s1") (title . "T") (workspace . "myproj") (live . t))))
         (dsh-bridge--session-models nil)
         (dsh-bridge--session-context nil)
-        (dsh-bridge--last-sent nil)
         (dsh-bridge-status-indicator 'geometric))
     (with-temp-buffer
       (dsh-bridge-prompt-mode)
@@ -9413,7 +9400,6 @@ not clobber the known activation for the same goal."
         (dsh-bridge--sessions-cache '(((id . "s1") (title . "T") (live . t))))
         (dsh-bridge--session-models nil)
         (dsh-bridge--session-context nil)
-        (dsh-bridge--last-sent nil)
         (dsh-bridge--session-plan (list (cons "s1" '((active . t)))))
         (dsh-bridge--session-goal
          (list (cons "s1" '((goal . ((id . "g1") (revision . 1)
@@ -9521,7 +9507,6 @@ not clobber the known activation for the same goal."
             (groups . (((id . "p") (name . "P")
                         (models . (((id . "m") (name . "Model M"))))))))))
         (dsh-bridge--session-context '(("s1" . (45000 . 100000))))
-        (dsh-bridge--last-sent nil)
         (dsh-bridge--session-plan '(("s1" . ((active . t)))))
         (dsh-bridge--session-goal
          (list (cons "s1"
@@ -10469,8 +10454,7 @@ re-renders the surfaces, and announces it."
               ((symbol-function 'message)
                (lambda (&rest args) (setq msg (apply #'format args))))
               ((symbol-function 'dsh-bridge--status-event-render)
-               (lambda (id) (push id rendered)))
-              ((symbol-function 'dsh-bridge--prompt-record-sent) #'ignore))
+               (lambda (id) (push id rendered))))
       (dsh-bridge-test--with-prompt-session "s1"
         (dsh-bridge-send-text "hello")))
     (should (eq (dsh-bridge--status-state "s1") 'running))
@@ -13497,8 +13481,7 @@ removes them from the kept text."
         (dsh-bridge-prompt-resend-confirm nil)
         (dsh-bridge--sessions-cache nil)
         (dsh-bridge--session-status nil)
-        (dsh-bridge--prompt-session "s1")
-        (dsh-bridge--last-sent nil))
+        (dsh-bridge--prompt-session "s1"))
     (unwind-protect
         (with-current-buffer (get-buffer-create dsh-bridge-prompt-buffer-name)
           (dsh-bridge-prompt-mode)
@@ -13514,7 +13497,8 @@ removes them from the kept text."
           (should (equal (car captured) "look at this\n"))
           (should (equal (cadr captured) (list (list :path file))))
           (should (= (dsh-bridge--attachment-count) 0))
-          (should (equal (buffer-string) "look at this\n")))
+          (should (equal (buffer-string) "look at this\n"))
+          (should (string-match-p "sent" (dsh-bridge--prompt-sent-marker "s1"))))
       (delete-file file)
       (dsh-bridge-test--kill-prompt-buffer))))
 
@@ -13538,7 +13522,8 @@ removes them from the kept text."
                     ((symbol-function 'dsh-bridge--prompt-exit)
                      (lambda (&rest _) nil)))
             (dsh-bridge-send-and-exit))
-          (should (equal captured "")))
+          (should (equal captured ""))
+          (should (null dsh-bridge--prompt-sent)))
       (delete-file file)
       (dsh-bridge-test--kill-prompt-buffer))))
 
@@ -13591,21 +13576,6 @@ bound to the invoking buffer's effective session, not to the default."
 			     "view-session-42")))))
       (delete-file file)
       (dsh-bridge-test--kill-prompt-buffer))))
-
-(ert-deftest dsh-bridge-send-text-skips-last-sent-for-attachment-only ()
-  "An attachment-only send leaves `dsh-bridge--last-sent' alone."
-  (let ((dsh-bridge--session-status nil)
-        (dsh-bridge--sessions-cache nil)
-        (dsh-bridge--last-sent nil))
-    (cl-letf (((symbol-function 'dsh-bridge--http)
-               (lambda (_m _p _pl) (list nil "{\"sessionId\":\"s1\"}" 200)))
-              ((symbol-function 'dsh-bridge--status-event-render) #'ignore)
-              ((symbol-function 'message) #'ignore))
-      (dsh-bridge-test--with-prompt-session "s1"
-        (dsh-bridge-send-text "" nil '((:path "/tmp/x.png")))
-        (should (null dsh-bridge--last-sent))
-        (dsh-bridge-send-text "hello"))
-      (should (equal (caar dsh-bridge--last-sent) "s1")))))
 
 (ert-deftest dsh-bridge-prompt-header-attachment-count ()
   "The header never carries an attachment count; the buffer's tags show it."
@@ -16131,7 +16101,6 @@ its buffer and opens a prompt buffer for the target session."
 buffer resolving to the same session keeps its walk and stash."
   (dsh-bridge-test--kill-prompt-buffer)
   (let* ((dsh-bridge-pinned-target "s1")
-	 (dsh-bridge--last-sent nil)
 	 (dsh-bridge--session-status nil)
 	 (dsh-bridge--sessions-cache nil)
 	 (peer (generate-new-buffer "*follow-pin-peer*"))
@@ -16196,7 +16165,6 @@ explicit prompt buffer already holds that session."
 	    (insert "hello"))
 	  (let ((dsh-bridge-pinned-target nil)
 		(dsh-bridge-prompt-resend-confirm nil)
-		(dsh-bridge--last-sent nil)
 		(dsh-bridge--session-status nil)
 		(dsh-bridge--sessions-cache nil)
 		(dsh-bridge--session-models nil)
@@ -16231,7 +16199,6 @@ not buried."
 	(dsh-bridge--session-status nil)
 	(dsh-bridge--sessions-cache nil)
 	(dsh-bridge-prompt-resend-confirm nil)
-	(dsh-bridge--last-sent nil)
 	(sent nil)
 	(exited nil))
     (unwind-protect

@@ -407,9 +407,10 @@ commits its next reply segment, or when the turn ends."
   :group 'dsh-bridge)
 
 (defcustom dsh-bridge-prompt-resend-confirm t
-  "Whether to guard against duplicate prompting in the DSH-Prompt buffer.
-If non-nil, when the user tries to send a prompt that exactly matches
-the last prompt sent to the same session, ask for confirmation first."
+  "Whether to guard against resending unchanged prompts to DSH.
+If non-nil, when a DSH-Prompt buffer is unchanged since its last
+successful send, ask for confirmation before resending to the same
+session.  This guards against forgetting the prompt was already sent."
   :type 'boolean
   :group 'dsh-bridge)
 
@@ -2388,10 +2389,11 @@ for the new workspace."
 (defvar dsh-bridge--prompt-walk-timers nil
   "Alist of (SESSION-ID . TIMER) for deferred prompt-walk refreshes.")
 
-(defvar dsh-bridge--last-sent nil
-  "Alist of (SESSION-ID . (TEXT . TS)) for the most recent prompt sent.
-TEXT is the sent prompt; TS is the float-time it was sent.  This
-variable is updated by `dsh-bridge--prompt-record-sent'.")
+(defvar-local dsh-bridge--prompt-sent nil
+  "Plist of this DSH-Prompt buffer's latest successful send, or nil.
+It has `:session' (target session ID), `:time' (float-time of the send),
+and `:tick' (the buffer's `buffer-chars-modified-tick' at the time).
+The record applies only while the buffer's tick still equals `:tick'.")
 
 ;; The buffer-local variable `dsh-bridge--prompt-walk' is initialized
 ;; only after the buffer has adopted a session.  Watch out: there may
@@ -2821,30 +2823,12 @@ buffer and its text untouched."
 	;; The host now reports the id gone; the walk ends and keeps the
 	;; visible text as the draft without erasing or re-showing it.
 	(dsh-bridge--prompt-walk-refresh-session session t)
-	(when (equal (car-safe (cdr-safe (assoc session dsh-bridge--last-sent)))
-		     (buffer-string))
-	  (setq dsh-bridge--last-sent
-		(assoc-delete-all session dsh-bridge--last-sent)))
+	;; A withdrawn prompt is no longer a current sent prompt here.
+	(setq-local dsh-bridge--prompt-sent nil)
 	(dsh-bridge--header-refresh)
 	(message (if (string-empty-p (buffer-string))
 		     "dsh-bridge: prompt withdrawn"
 		   "dsh-bridge: prompt withdrawn; text kept as draft"))))))
-
-(defun dsh-bridge--prompt-record-sent (session-id text &optional sender)
-  "Record TEXT as sent to SESSION-ID and reset SENDER's walk.
-Last-sent state is local; prompt history text lives on the host and is
-fetched on demand.  SENDER, when non-nil, is the DSH-Prompt buffer that
-sent the text; only its walk is reset.  Peer prompt buffers resolving to
-the same session keep their drafts and walks."
-  (when session-id
-    (setq dsh-bridge--last-sent
-	  (cons `(,session-id . (,text . ,(float-time)))
-		(assoc-delete-all session-id dsh-bridge--last-sent)))
-    (when (buffer-live-p sender)
-      (with-current-buffer sender
-	(when (derived-mode-p 'dsh-bridge-prompt-mode)
-	  (setq-local dsh-bridge--prompt-walk nil))))
-    (dsh-bridge--prompt-walk-refresh-session session-id t)))
 
 (defun dsh-bridge--revert-prompt-buffer (_ignore-auto _noconfirm)
   "Function to perform `revert-buffer' for DSH-Prompt buffers.
@@ -2938,10 +2922,13 @@ host to decide when to inject the steering prompt)."
 		;; The user's activity moved elsewhere: the recorded
 		;; resolution no longer describes it.
 		(setq dsh-bridge--last-resolved-active nil)))
-	      ;; An attachment-only send is not a recallable
-	      ;; history entry.
+	      ;; Omit an attachment-only send from history.
 	      (unless (string-blank-p text)
-		(dsh-bridge--prompt-record-sent sent-id text sender)))
+		(when (buffer-live-p sender)
+		  (with-current-buffer sender
+		    (when (derived-mode-p 'dsh-bridge-prompt-mode)
+		      (setq-local dsh-bridge--prompt-walk nil))))
+		(dsh-bridge--prompt-walk-refresh-session sent-id t)))
 	    (when (functionp on-success)
 	      (funcall on-success sent-id)))))))))
 
@@ -5780,8 +5767,9 @@ the prompt and removed from the kept text on success, so an immediate
 resend does not re-upload them.  A prompt with no text but at least one
 attachment is allowed.
 
-If `dsh-bridge-prompt-resend-confirm' is non-nil and the text exactly
-matches the session's last-sent text, confirm first.
+If `dsh-bridge-prompt-resend-confirm' is non-nil and the buffer's
+contents have not changed since its last successful send to the same
+session, confirm first.
 
 A send with no session target is resolved by the host, which reports the
 session it chose; on success, the sending buffer is bound to that
@@ -5823,11 +5811,13 @@ draft."
     (cond
      ((and (string-empty-p text) (null attachments))
       (user-error "No text or attachments to send"))
-     ;; Guard against an identical re-send to the session.
+     ;; Guard against an unchanged re-send from this buffer.
      ((and dsh-bridge-prompt-resend-confirm
-	   (equal text (car-safe
-			(cdr-safe
-			 (assoc target dsh-bridge--last-sent))))
+	   dsh-bridge--prompt-sent
+	   target
+	   (equal target (plist-get dsh-bridge--prompt-sent :session))
+	   (eql (plist-get dsh-bridge--prompt-sent :tick)
+		(buffer-chars-modified-tick))
 	   (not (y-or-n-p "Prompt was previously sent.  Resend it? ")))
       (user-error "Aborted"))
      (t
@@ -5853,6 +5843,11 @@ draft."
 	   ;; text, so an immediate resend cannot re-upload them.
 	   (when attachments
 	     (dsh-bridge--remove-attachment-tags))
+	   (when (and sent-id (not (string-blank-p text)))
+	     (setq-local dsh-bridge--prompt-sent
+			 (list :session sent-id
+			       :time (float-time)
+			       :tick (buffer-chars-modified-tick))))
 	   (run-hooks 'dsh-bridge-prompt-sent-hook)
 	   (if exit
 	       (dsh-bridge--prompt-exit sent-id window sent-at)
@@ -8047,15 +8042,20 @@ A cold session reports `unknown', so it does not count as idle."
   '(:eval (dsh-bridge--prompt-header-line (dsh-bridge--header-window-width)))
   "Value of `header-line-format' in DSH-Prompt buffers.")
 
-(defun dsh-bridge--prompt-sent-marker (session-id)
-  "The \" ✓ sent HH:MM\" marker when the buffer text was just sent, else \"\".
-The last-sent entry for SESSION-ID must equal the current buffer content; a
-single edit makes them differ and the marker disappears (the `(:eval)' header
-recomputes on the next redisplay)."
-  (let ((entry (and session-id (assoc session-id dsh-bridge--last-sent))))
-    (if (and entry (equal (cadr entry) (buffer-string)))
-	(format " ✓ sent %s" (format-time-string "%H:%M" (cdr (cdr entry))))
-      "")))
+(defun dsh-bridge--prompt-sent-marker (session)
+  "The \" ✓ sent HH:MM\" marker when the buffer has sent contents.
+The marker requires that the buffer's characters are unchanged since its
+last successful send to SESSION."
+  ;; "sent" would contradict the pending badge on a queued prompt.
+  (if (and (not (plist-get dsh-bridge--prompt-walk :placement))
+	   dsh-bridge--prompt-sent
+	   (equal (plist-get dsh-bridge--prompt-sent :session) session)
+	   (eql (plist-get dsh-bridge--prompt-sent :tick)
+		(buffer-chars-modified-tick)))
+      (concat " ✓ sent "
+	      (format-time-string
+	       "%H:%M" (plist-get dsh-bridge--prompt-sent :time)))
+    ""))
 
 (defun dsh-bridge--prompt-header-line (&optional width)
   "Return the header line for the DSH-Prompt buffer.
@@ -8108,9 +8108,7 @@ buffer itself."
 	   (goal (and session (dsh-bridge--header-goal-cell session)))
 	   (queue (and session (dsh-bridge--header-queue-cells session)))
 	   (compacting (and session (dsh-bridge--header-compacting-cell session)))
-	   ;; "sent" would contradict the pending badge on a queued prompt.
-	   (sent (unless (plist-get dsh-bridge--prompt-walk :placement)
-		   (dsh-bridge--prompt-sent-marker session)))
+	   (sent (dsh-bridge--prompt-sent-marker session))
 	   (hist (dsh-bridge--prompt-history-position))
 	   (suffix (concat qualifier hist))
 	   (identity (if (dsh-bridge--normalized-string label)
