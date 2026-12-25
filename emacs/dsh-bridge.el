@@ -2587,14 +2587,6 @@ not contact the host."
 		    "")))
       "")))
 
-(defun dsh-bridge--prompt-display-text (text)
-  "Replace the current prompt buffer text with TEXT and mark it unmodified."
-  (let ((inhibit-read-only t))
-    (erase-buffer))
-  (insert (or text ""))
-  (set-buffer-modified-p nil)
-  (goto-char (point-max)))
-
 (defun dsh-bridge--prompt-walk-set-display (lookup)
   "Update the current walk's display metadata from host LOOKUP.
 Do not change the buffer text or its draft."
@@ -2629,7 +2621,12 @@ LOOKUP must have a non-nil `prompt'."
     (unless prompt
       (error "The host returned no prompt"))
     (dsh-bridge--prompt-walk-set-display lookup)
-    (dsh-bridge--prompt-display-text (alist-get 'text prompt))))
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (when-let* ((text (alist-get 'text prompt)))
+	(insert text)
+	(goto-char (point-max))))
+    (set-buffer-modified-p nil)))
 
 (defun dsh-bridge-prompt-previous-history ()
   "Move backward through the DSH prompt history.
