@@ -2555,12 +2555,12 @@ headers, and return t.  Otherwise, do nothing and return nil."
 (defun dsh-bridge--prompt-history-position ()
   "Return a history indicator string for a DSH-Prompt buffer.
 If the current DSH-Prompt buffer contains a historical prompt, this
-string has the form \" (k/n)\", 1-indexed, with 1 being the most recent
-entry in the history.  If the DSH-Prompt buffer contains an unsent
-prompt (i.e., one still being composed), return an empty string.
+string has the form \" (k/n)\", 1-indexed and newest-first.  If the
+DSH-Prompt buffer contains an unsent prompt (i.e., one still being
+composed), return an empty string.
 
-This function uses the display metadata from the last host lookup, and does
-not contact the host."
+This function uses the display metadata from the last host lookup, and
+does not contact the host."
   (let ((walk dsh-bridge--prompt-walk))
     (if (and walk
 	     (integerp (plist-get walk :position))
@@ -2628,6 +2628,27 @@ LOOKUP must have a non-nil `prompt'."
 	(goto-char (point-max))))
     (set-buffer-modified-p nil)))
 
+(defun dsh-bridge--prompt-walk-history (direction)
+  "Show a historical prompt in the DSH-Prompt buffer.
+DIRECTION should be either \"newer\" or \"older\", specifying the
+direction of the history walk.  The variable `dsh-bridge-prompt-walk'
+must be non-nil"
+  (when-let* ((walk dsh-bridge--prompt-walk)
+	      (lookup (dsh-bridge--prompt-lookup
+		       (plist-get walk :session)
+		       (plist-get walk :id)
+		       direction)))
+    (pcase (alist-get 'result lookup)
+      ("found" (dsh-bridge--prompt-walk-show-target lookup))
+      ("at-start"
+       (dsh-bridge--prompt-walk-set-display lookup)
+       (message "No %s prompts." direction))
+      ("at-end" (dsh-bridge--prompt-restore-draft))
+      ("gone"
+       (dsh-bridge--prompt-walk-gone)
+       (message "dsh-bridge: prompt is no longer in the history"))
+      (_ (message "No %s prompts." direction)))))
+
 (defun dsh-bridge-prompt-previous-history ()
   "Move backward through the DSH prompt history.
 Replace the prompt in the buffer with the previous one for this session.
@@ -2656,20 +2677,7 @@ buffer is not yet bound to a session, bind it before the walk starts."
    ((buffer-modified-p)
     (user-error "Prompt modified; send it or revert buffer first"))
    (t
-    (when-let* ((lookup (dsh-bridge--prompt-lookup
-			 (plist-get dsh-bridge--prompt-walk :session)
-			 (plist-get dsh-bridge--prompt-walk :id)
-			 "older")))
-      (pcase (alist-get 'result lookup)
-	("found" (dsh-bridge--prompt-walk-show-target lookup))
-	("at-start"
-	 (dsh-bridge--prompt-walk-set-display lookup)
-	 (message "No earlier prompts."))
-	("gone"
-	 (dsh-bridge--prompt-walk-gone)
-	 (message "dsh-bridge: prompt is no longer in the history; \
-text kept as draft"))
-	(_ (message "No earlier prompts.")))))))
+    (dsh-bridge--prompt-walk-history "older"))))
 
 (defun dsh-bridge-prompt-next-history ()
   "Move forward through the DSH prompt history.
@@ -2685,17 +2693,7 @@ stashed in `dsh-bridge-prompt-previous-history'."
    ((buffer-modified-p)
     (user-error "Prompt modified; send it or revert buffer first"))
    (t
-    (let* ((walk dsh-bridge--prompt-walk)
-	   (lookup (dsh-bridge--prompt-lookup
-		    (plist-get walk :session) (plist-get walk :id) "newer")))
-      (when lookup
-	(pcase (alist-get 'result lookup)
-	  ("found" (dsh-bridge--prompt-walk-show-target lookup))
-	  ("at-end" (dsh-bridge--prompt-restore-draft))
-	  ("gone"
-	   (dsh-bridge--prompt-walk-gone)
-	   (message "dsh-bridge: prompt is no longer in the history; text kept as draft"))
-	  (_ (message "No newer prompts."))))))))
+    (dsh-bridge--prompt-walk-history "newer"))))
 
 (defun dsh-bridge--prompt-queue-mutate (session-id item-id action)
   "Post ACTION (\"steer\" or \"remove\") for ITEM-ID in SESSION-ID.
@@ -2724,9 +2722,8 @@ occurrence is addressed even when another prompt has identical text."
   "Return every live DSH-Prompt buffer walking a prompt in SESSION-ID."
   (seq-filter (lambda (buffer)
 		(with-current-buffer buffer
-		  (and dsh-bridge--prompt-walk
-		       (equal session-id
-			      (plist-get dsh-bridge--prompt-walk :session)))))
+		  (when-let* ((walk dsh-bridge--prompt-walk))
+		    (equal session-id (plist-get walk :session)))))
 	      (dsh-bridge--get-buffers 'dsh-bridge-prompt-mode)))
 
 (defun dsh-bridge--prompt-walk-refresh-session (session-id &optional quiet)
