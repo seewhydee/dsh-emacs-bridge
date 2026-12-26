@@ -2588,6 +2588,46 @@ empty roster errors instead of yielding a follow-the-default binding."
     (should (equal (plist-get dsh-bridge--prompt-walk :draft) "draft"))
     (should-not (buffer-modified-p))))
 
+(ert-deftest dsh-bridge-prompt-walk-refresh-preserves-edited-text ()
+  "A refresh updates a modified walk's metadata without rewriting its text."
+  (with-temp-buffer
+    (dsh-bridge-prompt-mode)
+    (setq-local dsh-bridge--prompt-session "s1")
+    (insert "edited text")
+    (dsh-bridge-test--install-walk
+     "s1" "m1" "draft" :position 0 :total 2 :queued 1
+     :placement "queued" :queue-position 1)
+    (should (buffer-modified-p))
+    (cl-letf (((symbol-function 'dsh-bridge--request)
+	       (lambda (&rest _)
+		 (dsh-bridge-test--prompt-response
+		  (dsh-bridge-test--prompt-lookup
+		   "found"
+		   (dsh-bridge-test--prompt-entry "m1" "changed" "steering")
+		   1 2 0)))))
+      (dsh-bridge--prompt-walk-refresh "s1"))
+    (should (equal (buffer-string) "edited text"))
+    (should (buffer-modified-p))
+    (should (equal (plist-get dsh-bridge--prompt-walk :position) 1))
+    (should (equal (plist-get dsh-bridge--prompt-walk :placement) "steering"))))
+
+(ert-deftest dsh-bridge-prompt-walk-refresh-gone-preserves-edited-text ()
+  "A refresh that finds its prompt gone ends a modified walk, keeping text."
+  (with-temp-buffer
+    (dsh-bridge-prompt-mode)
+    (setq-local dsh-bridge--prompt-session "s1")
+    (insert "edited text")
+    (dsh-bridge-test--install-walk "s1" "m1" nil :placement "queued")
+    (should (buffer-modified-p))
+    (cl-letf (((symbol-function 'dsh-bridge--request)
+	       (lambda (&rest _)
+		 (dsh-bridge-test--prompt-response
+		  (dsh-bridge-test--prompt-lookup "gone")))))
+      (dsh-bridge--prompt-walk-refresh "s1"))
+    (should (equal (buffer-string) "edited text"))
+    (should (buffer-modified-p))
+    (should (null dsh-bridge--prompt-walk))))
+
 (ert-deftest dsh-bridge-prompt-menu-enable-states ()
   "The prompt menu's enable forms follow the walk's placement."
   (with-temp-buffer

@@ -2718,7 +2718,7 @@ occurrence is addressed even when another prompt has identical text."
 		   (format "queue action failed (HTTP %s)" status)))
       nil))))
 
-(defun dsh-bridge--prompt-walking-buffers-for (session-id)
+(defun dsh-bridge--prompt-walking-buffers (session-id)
   "Return every live DSH-Prompt buffer walking a prompt in SESSION-ID."
   (seq-filter (lambda (buffer)
 		(with-current-buffer buffer
@@ -2726,17 +2726,20 @@ occurrence is addressed even when another prompt has identical text."
 		    (equal session-id (plist-get walk :session)))))
 	      (dsh-bridge--get-buffers 'dsh-bridge-prompt-mode)))
 
-(defun dsh-bridge--prompt-walk-refresh-session (session-id &optional quiet)
-  "Refresh every walk in SESSION-ID against the host.
-This never rewrites a buffer's text; it only updates destination metadata
-or preserves the text as a draft when the selected prompt is gone."
-  (dolist (buffer (dsh-bridge--prompt-walking-buffers-for session-id))
+(defun dsh-bridge--prompt-walk-refresh-session (session-id)
+  "Refresh all DSH-Prompt buffers walking the history of SESSION-ID.
+This is called when the prompt history may have changed.  For each
+walking buffer, fetch the current prompt from the host and update its
+display metadata, or end the walk if the prompt is gone.  Buffer text is
+not replaced, so edits to a historical prompt are preserved."
+  ;; Even a modified buffer may need a placement update, or its walk
+  ;; ended, after the prompt disappears from the host.
+  (dolist (buffer (dsh-bridge--prompt-walking-buffers session-id))
     (with-current-buffer buffer
-      (when-let* ((walk dsh-bridge--prompt-walk)
-		  (id (plist-get walk :id))
+      (when-let* ((prompt (plist-get dsh-bridge--prompt-walk :id))
 		  (lookup (ignore-errors
-			    (dsh-bridge--prompt-lookup
-			     (plist-get walk :session) id "self" quiet))))
+			    (dsh-bridge--prompt-lookup session-id prompt
+						       "self" t))))
 	(pcase (alist-get 'result lookup)
 	  ("found" (dsh-bridge--prompt-walk-set-display lookup))
 	  ("gone" (dsh-bridge--prompt-walk-gone))))))
@@ -2746,7 +2749,7 @@ or preserves the text as a draft when the selected prompt is gone."
   "Timer callback: refresh SESSION-ID's prompt walks."
   (setq dsh-bridge--prompt-walk-timers
 	(assoc-delete-all session-id dsh-bridge--prompt-walk-timers))
-  (dsh-bridge--prompt-walk-refresh-session session-id t))
+  (dsh-bridge--prompt-walk-refresh-session session-id))
 
 (defun dsh-bridge--prompt-walk-schedule (session-id)
   "Schedule a debounced metadata refresh for SESSION-ID's prompt walks.
@@ -2757,7 +2760,7 @@ can be reflected without invalidating the walk or rewriting its text."
       (cancel-timer (cdr cell))))
   (setq dsh-bridge--prompt-walk-timers
 	(assoc-delete-all session-id dsh-bridge--prompt-walk-timers))
-  (when (dsh-bridge--prompt-walking-buffers-for session-id)
+  (when (dsh-bridge--prompt-walking-buffers session-id)
     (push (cons session-id
 		(run-at-time 0.3 nil #'dsh-bridge--prompt-walk-refresh
 			     session-id))
@@ -2784,7 +2787,7 @@ stale item leaves the buffer and its text untouched."
     (when-let* ((response
 		 (dsh-bridge--prompt-queue-mutate session item-id "steer")))
       (dsh-bridge--queue-counts-store session response)
-      (dsh-bridge--prompt-walk-refresh-session session t)
+      (dsh-bridge--prompt-walk-refresh-session session)
       (message "dsh-bridge: steering requested"))))
 
 (defun dsh-bridge-prompt-withdraw ()
@@ -2816,7 +2819,7 @@ buffer and its text untouched."
 	(dsh-bridge--queue-counts-store session response)
 	;; The host now reports the id gone; the walk ends and keeps the
 	;; visible text as the draft without erasing or re-showing it.
-	(dsh-bridge--prompt-walk-refresh-session session t)
+	(dsh-bridge--prompt-walk-refresh-session session)
 	;; A withdrawn prompt is no longer a current sent prompt here.
 	(setq-local dsh-bridge--prompt-sent nil)
 	(dsh-bridge--header-refresh)
@@ -2922,7 +2925,7 @@ host to decide when to inject the steering prompt)."
 		  (with-current-buffer sender
 		    (when (derived-mode-p 'dsh-bridge-prompt-mode)
 		      (setq-local dsh-bridge--prompt-walk nil))))
-		(dsh-bridge--prompt-walk-refresh-session sent-id t)))
+		(dsh-bridge--prompt-walk-refresh-session sent-id)))
 	    (when (functionp on-success)
 	      (funcall on-success sent-id)))))))))
 
